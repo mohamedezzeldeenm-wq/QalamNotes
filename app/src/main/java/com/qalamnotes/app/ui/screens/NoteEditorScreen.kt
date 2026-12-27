@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckBox
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
@@ -40,13 +42,17 @@ import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -194,6 +200,8 @@ fun NoteEditorScreen(
     }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showInsertMenu by remember { mutableStateOf(false) }
+    var isReadingMode by remember { mutableStateOf(false) }
     var showTemplateDialog by remember { mutableStateOf(false) }
     var showTagsDialog by remember { mutableStateOf(false) }
     var showMoveDialog by remember { mutableStateOf(false) }
@@ -494,12 +502,15 @@ fun NoteEditorScreen(
         }
     }
 
+    val isDarkChrome = MaterialTheme.colorScheme.background.luminance() < 0.35f
+    val chromeBarColor = if (isDarkChrome) Color(0xFF141414) else MaterialTheme.colorScheme.surface
+
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = if (isDarkChrome) Color(0xFF2B2B2B) else MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    containerColor = chromeBarColor
                 ),
                 navigationIcon = {
                     if (showBackButton) {
@@ -513,35 +524,30 @@ fun NoteEditorScreen(
                     }
                 },
                 title = {
-                    Column {
-                        BasicTextField(
-                            value = title,
-                            onValueChange = { title = it },
-                            singleLine = true,
-                            textStyle = TextStyle(
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            decorationBox = { inner ->
-                                if (title.isEmpty()) {
-                                    Text(
-                                        s.titleHint,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.titleLarge
-                                    )
-                                }
-                                inner()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            saveIndicator,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    BasicTextField(
+                        value = title,
+                        onValueChange = { if (!isReadingMode) title = it },
+                        readOnly = isReadingMode,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { inner ->
+                            if (title.isEmpty()) {
+                                Text(
+                                    s.titleHint,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            inner()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 },
                 actions = {
                     if (onToggleExpand != null) {
@@ -552,28 +558,79 @@ fun NoteEditorScreen(
                             )
                         }
                     }
-                    IconButton(onClick = { showGeminiDialog = true }) {
+                    // 1. Samsung Notes Reading / View Mode toggle (📖)
+                    IconButton(onClick = { isReadingMode = !isReadingMode }) {
                         Icon(
-                            Icons.Rounded.AutoAwesome,
-                            "Google Gemini AI",
-                            tint = if (geminiApiKey.isNotBlank()) androidx.compose.ui.graphics.Color(0xFF4285F4)
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            if (isReadingMode) Icons.Rounded.Edit else Icons.Rounded.MenuBook,
+                            contentDescription = if (isReadingMode) "Edit mode" else "Reading mode",
+                            tint = if (isReadingMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    IconButton(onClick = { showLiveCollabDialog = true }) {
-                        Icon(
-                            Icons.Rounded.GroupAdd,
-                            "Live Share",
-                            tint = if (collaboratorsList.isNotEmpty() || note?.isSharedLive == true) SuccessGreen
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    // 2. Samsung Notes unified + Insert menu
+                    Box {
+                        IconButton(onClick = { showInsertMenu = true }) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Insert")
+                        }
+                        DropdownMenu(
+                            expanded = showInsertMenu,
+                            onDismissRequest = { showInsertMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (s.isRtl) "إضافة صفحة جديدة" else "Add new page") },
+                                leadingIcon = { Icon(Icons.Rounded.NoteAdd, null) },
+                                onClick = {
+                                    showInsertMenu = false
+                                    if (note?.pdfPath.isNullOrBlank()) {
+                                        pageCount++
+                                        currentPage = pageCount - 1
+                                        persistCurrentState()
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (s.isRtl) "إدراج صورة" else "Insert image") },
+                                leadingIcon = { Icon(Icons.Rounded.AddPhotoAlternate, null) },
+                                onClick = { showInsertMenu = false; imagePicker.launch("image/*") }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (s.isRtl) "استيراد PDF / PowerPoint" else "Import PDF / PowerPoint") },
+                                leadingIcon = { Icon(Icons.Rounded.PictureAsPdf, null) },
+                                onClick = {
+                                    showInsertMenu = false
+                                    pdfPicker.launch(
+                                        arrayOf(
+                                            "application/pdf",
+                                            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                                        )
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (s.isRtl) "تسجيل اجتماع / صوت" else "Record meeting / Audio") },
+                                leadingIcon = { Icon(Icons.Rounded.Mic, null) },
+                                onClick = {
+                                    showInsertMenu = false
+                                    activeTab = EditorTab.AUDIO
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.tabChecklist) },
+                                leadingIcon = { Icon(Icons.Rounded.CheckBox, null) },
+                                onClick = { showInsertMenu = false; activeTab = EditorTab.CHECKLIST }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(s.pageStyle) },
+                                leadingIcon = { Icon(Icons.Rounded.Palette, null) },
+                                onClick = { showInsertMenu = false; showTemplateDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Google Gemini AI") },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = Color(0xFF4285F4)) },
+                                onClick = { showInsertMenu = false; showGeminiDialog = true }
+                            )
+                        }
                     }
-                    IconButton(onClick = { showTemplateDialog = true }) {
-                        Icon(Icons.Rounded.Palette, s.pageStyle)
-                    }
-                    IconButton(onClick = { showShareDialog = true }) {
-                        Icon(Icons.Rounded.Share, s.shareNote)
-                    }
+                    // 3. Samsung Notes ⋮ Overflow menu
                     Box {
                         IconButton(onClick = { showOverflowMenu = true }) {
                             Icon(Icons.Rounded.MoreVert, "More")
@@ -583,6 +640,28 @@ fun NoteEditorScreen(
                             onDismissRequest = { showOverflowMenu = false }
                         ) {
                             val current = note
+                            DropdownMenuItem(
+                                text = { Text(if (s.isRtl) "مشاركة / تصدير (.qnote / PDF / Word)" else "Share / Export (.qnote / PDF / Word)") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, null) },
+                                onClick = { showOverflowMenu = false; showShareDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (s.isRtl) "مشاركة لايف (.qnote Live)" else "Live Share (.qnote)") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.GroupAdd,
+                                        null,
+                                        tint = if (collaboratorsList.isNotEmpty() || current?.isSharedLive == true) SuccessGreen
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = { showOverflowMenu = false; showLiveCollabDialog = true }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Google Gemini AI") },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, tint = Color(0xFF4285F4)) },
+                                onClick = { showOverflowMenu = false; showGeminiDialog = true }
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (current?.isPinned == true) s.unpin else s.pin) },
                                 leadingIcon = { Icon(Icons.Rounded.PushPin, null) },
@@ -645,24 +724,6 @@ fun NoteEditorScreen(
                                 onClick = { showOverflowMenu = false; showTagsDialog = true }
                             )
                             DropdownMenuItem(
-                                text = { Text(s.shareNote) },
-                                leadingIcon = { Icon(Icons.Rounded.Share, null) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    val shareBody = buildString {
-                                        if (bodyText.isNotBlank()) append(bodyText)
-                                        if (checklist.isNotEmpty()) {
-                                            if (isNotEmpty()) append("\n\n")
-                                            checklist.forEach {
-                                                append(if (it.isChecked) "☑ " else "☐ ")
-                                                appendLine(it.text)
-                                            }
-                                        }
-                                    }
-                                    app.fileManager.shareText(title, shareBody, s.shareNote)
-                                }
-                            )
-                            DropdownMenuItem(
                                 text = { Text(s.duplicate) },
                                 leadingIcon = { Icon(Icons.Rounded.ContentCopy, null) },
                                 onClick = {
@@ -711,8 +772,8 @@ fun NoteEditorScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Browser-style open note tabs strip across the top
-            if (openTabIds.isNotEmpty()) {
+            // Browser-style open note tabs strip (shown automatically when 2+ notes are open)
+            if (openTabIds.size > 1) {
                 NoteTabsBar(
                     openTabIds = openTabIds,
                     activeNoteId = noteId,
@@ -741,43 +802,46 @@ fun NoteEditorScreen(
                 )
             }
 
-            // Clean 4-tab bar: Unified Page (Text + Ink together!) | Tasks | Meetings/Audio | PDF
-            ScrollableTabRow(
-                selectedTabIndex = activeTab.ordinal,
-                containerColor = MaterialTheme.colorScheme.surface,
-                edgePadding = 8.dp
-            ) {
-                val tabs = listOf(
-                    Triple(EditorTab.PAGE, s.tabPage, Icons.Rounded.Description),
-                    Triple(EditorTab.CHECKLIST, s.tabChecklist, Icons.Rounded.CheckBox),
-                    Triple(
-                        EditorTab.AUDIO,
-                        if (audioList.isNotEmpty()) "${s.recordMeeting} (${audioList.size})" else s.recordMeeting,
-                        Icons.Rounded.Mic
-                    ),
-                    Triple(EditorTab.PDF, s.tabPdf, Icons.Rounded.PictureAsPdf),
-                )
-                tabs.forEach { (tab, label, icon) ->
-                    Tab(
-                        selected = activeTab == tab,
-                        onClick = { activeTab = tab },
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(icon, null, modifier = Modifier.size(16.dp))
-                                Text(label, style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
+            // Keep editor sub-tabs visible only when viewing Checklist/Audio/PDF sub-views
+            // (On main Page tab, everything opens cleanly from + Insert menu like Samsung Notes!)
+            if (activeTab != EditorTab.PAGE) {
+                ScrollableTabRow(
+                    selectedTabIndex = activeTab.ordinal,
+                    containerColor = chromeBarColor,
+                    edgePadding = 8.dp
+                ) {
+                    val tabs = listOf(
+                        Triple(EditorTab.PAGE, s.tabPage, Icons.Rounded.Description),
+                        Triple(EditorTab.CHECKLIST, s.tabChecklist, Icons.Rounded.CheckBox),
+                        Triple(
+                            EditorTab.AUDIO,
+                            if (audioList.isNotEmpty()) "${s.recordMeeting} (${audioList.size})" else s.recordMeeting,
+                            Icons.Rounded.Mic
+                        ),
+                        Triple(EditorTab.PDF, s.tabPdf, Icons.Rounded.PictureAsPdf),
                     )
+                    tabs.forEach { (tab, label, icon) ->
+                        Tab(
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            text = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(icon, null, modifier = Modifier.size(16.dp))
+                                    Text(label, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        )
+                    }
                 }
             }
 
-            // Page switcher bar on Unified Page & PDF tabs
-            if (activeTab == EditorTab.PAGE || (activeTab == EditorTab.PDF && !note?.pdfPath.isNullOrBlank())) {
+            // Page switcher bar on attached PDF view
+            if (activeTab == EditorTab.PDF && !note?.pdfPath.isNullOrBlank()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    color = chromeBarColor,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -804,20 +868,10 @@ fun NoteEditorScreen(
                                 modifier = Modifier.size(30.dp)
                             ) { Icon(Icons.Rounded.ChevronRight, null) }
                         }
-                        if (note?.pdfPath.isNullOrBlank()) {
-                            IconButton(
-                                onClick = {
-                                    pageCount++
-                                    currentPage = pageCount - 1
-                                },
-                                modifier = Modifier.size(30.dp)
-                            ) { Icon(Icons.Rounded.Add, s.addPage) }
-                        } else {
-                            IconButton(
-                                onClick = { exportAndSharePdf() },
-                                modifier = Modifier.size(30.dp)
-                            ) { Icon(Icons.Rounded.Share, s.sharePdf) }
-                        }
+                        IconButton(
+                            onClick = { exportAndSharePdf() },
+                            modifier = Modifier.size(30.dp)
+                        ) { Icon(Icons.Rounded.Share, s.sharePdf) }
                     }
                 }
             }
@@ -835,6 +889,7 @@ fun NoteEditorScreen(
                         template = pageTemplate,
                         paperColorHex = paperColorHex,
                         stylusOnly = stylusOnly,
+                        isReadingMode = isReadingMode,
                         isRecordingMeeting = isRecordingMeeting,
                         isRecordingPaused = isRecordingPaused,
                         recordingElapsedMs = recordingElapsedMs,
@@ -845,6 +900,7 @@ fun NoteEditorScreen(
                                 persistCurrentState()
                             }
                         },
+                        onOpenGemini = { showGeminiDialog = true },
                         onStartOrToggleMeetingRecord = {
                             if (isRecordingMeeting) {
                                 finishMeetingRecording()

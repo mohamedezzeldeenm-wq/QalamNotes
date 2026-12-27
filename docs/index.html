@@ -46,36 +46,56 @@
     <!-- Unified Editor Pane -->
     <main class="editor-pane">
       <div class="open-tabs-bar" id="openTabsBar"></div>
-      <header class="editor-topbar">
-        <input class="title-input" id="noteTitle" placeholder="عنوان الملاحظة..." />
-        <button class="btn" id="geminiQuickBtn" title="Google Gemini AI" style="color:#4285F4;font-weight:700;">✦ Gemini</button>
-        <button class="btn" id="liveShareBtn" title="مشاركة لايف (.qnote)">👥 لايف</button>
-        <button class="btn" id="shareExportBtn" title="مشاركة / تصدير (.qnote / PDF / Word)">↗ تصدير</button>
-        <button class="btn" id="pinBtn" title="تثبيت">📌</button>
-        <button class="btn" id="favBtn" title="مفضلة">♡</button>
-        <select class="btn" id="templateSelect" title="قالب الورق">
-          <option value="BLANK">فارغ</option>
-          <option value="LINED" selected>مسطر</option>
-          <option value="GRID">مربعات</option>
-          <option value="DOTTED">منقط</option>
-        </select>
-        <input type="color" id="paperColorPicker" value="#FFFFFF" title="لون الورق" style="width:28px;height:28px;border:0;background:transparent;cursor:pointer;" />
-        <button class="btn" id="addPageTopBtn" title="إضافة صفحة">＋ صفحة</button>
-        <button class="btn" id="syncBtn" title="مزامنة Google Drive">☁️</button>
-        <button class="btn danger" id="trashBtn" title="حذف للسلة">🗑</button>
-      </header>
-
-      <div class="editor-tabs">
-        <button class="tab-btn active" data-tab="page" id="tabPage">📄 الصفحات (نص + قلم)</button>
-        <button class="tab-btn" data-tab="checklist" id="tabChecklist">☑ المهام</button>
-        <button class="tab-btn" data-tab="meetings" id="tabMeetings">🎙 الاجتماعات (Gemini)</button>
-        <span id="liveStatusPill" style="margin-inline-start:auto;align-self:center;font-size:11.5px;color:#10b981;font-weight:600;padding-inline:8px;"></span>
-        <div class="zoom-pill" id="zoomPill" title="تكبير/تصغير الملاحظة (قرص بإصبعين أو Ctrl + Scroll)">
+      <header class="editor-topbar samsung-topbar">
+        <input class="title-input" id="noteTitle" placeholder="Title" />
+        <span id="liveStatusPill" style="font-size:11.5px;color:#10b981;font-weight:600;"></span>
+        <div class="zoom-pill" id="zoomPill" title="تكبير/تصغير الملاحظة (قرص على Trackpad أو Ctrl + Scroll)">
           <button type="button" class="zoom-btn" id="zoomOutBtn" aria-label="Zoom out">−</button>
           <button type="button" class="zoom-val" id="zoomResetBtn" title="إعادة ضبط 100%">100%</button>
           <button type="button" class="zoom-btn" id="zoomInBtn" aria-label="Zoom in">＋</button>
         </div>
-        <span id="pageIndicator" style="align-self:center;font-size:12px;color:var(--muted);font-weight:600;padding-inline:8px;">1 / 1</span>
+        <!-- 1. Reading / View Mode (📖) -->
+        <button class="icon-btn" id="readingModeBtn" title="وضع القراءة / View Mode">📖</button>
+        <!-- 2. + Insert menu -->
+        <div class="menu-anchor">
+          <button class="icon-btn" id="insertMenuBtn" title="إدراج / Insert">＋</button>
+          <div class="popover-menu" id="insertPopover">
+            <button type="button" id="addPageTopBtn">📄 إضافة صفحة جديدة</button>
+            <button type="button" id="openMeetingsMenuBtn">🎙 تسجيل اجتماع / صوت</button>
+            <button type="button" id="openChecklistMenuBtn">☑ قائمة مهام</button>
+            <button type="button" id="geminiQuickBtn" style="color:#4285F4;font-weight:700;">✦ Google Gemini AI</button>
+            <div class="divider"></div>
+            <div style="display:flex;gap:6px;align-items:center;padding:4px 8px;">
+              <select class="btn" id="templateSelect" title="قالب الورق" style="flex:1;">
+                <option value="BLANK">فارغ</option>
+                <option value="LINED" selected>مسطر</option>
+                <option value="GRID">مربعات</option>
+                <option value="DOTTED">منقط</option>
+              </select>
+              <input type="color" id="paperColorPicker" value="#FFFFFF" title="لون الورق" style="width:28px;height:28px;border:0;background:transparent;cursor:pointer;" />
+            </div>
+          </div>
+        </div>
+        <!-- 3. ⋮ More menu -->
+        <div class="menu-anchor">
+          <button class="icon-btn" id="moreMenuBtn" title="المزيد / More">⋮</button>
+          <div class="popover-menu" id="morePopover">
+            <button type="button" id="shareExportBtn">↗ مشاركة / تصدير (.qnote / Word / PDF)</button>
+            <button type="button" id="liveShareBtn">👥 مشاركة لايف (.qnote Live)</button>
+            <button type="button" id="syncBtn">☁️ مزامنة Google Drive</button>
+            <button type="button" id="pinBtn">📌 تثبيت</button>
+            <button type="button" id="favBtn">♡ مفضلة</button>
+            <div class="divider"></div>
+            <button type="button" id="trashBtn" style="color:var(--danger);">🗑 نقل للسلة</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="editor-tabs" id="subTabsRow" style="display:none;">
+        <button class="tab-btn active" data-tab="page" id="tabPage">📄 الصفحات</button>
+        <button class="tab-btn" data-tab="checklist" id="tabChecklist">☑ المهام</button>
+        <button class="tab-btn" data-tab="meetings" id="tabMeetings">🎙 الاجتماعات</button>
+        <span id="pageIndicator" style="margin-inline-start:auto;align-self:center;font-size:12px;color:var(--muted);font-weight:600;padding-inline:8px;">1/1</span>
       </div>
 
       <div class="rec-bar" id="liveRecBar" style="display:none;">
@@ -86,32 +106,59 @@
       </div>
 
       <!-- Tab: Unified Continuous Vertically Stacked Pages -->
-      <div id="viewPage" style="flex:1;display:flex;flex-direction:column;overflow:hidden;">
+      <div id="viewPage" style="flex:1;display:flex;flex-direction:column;overflow:hidden;position:relative;">
         <div class="unified-stage" id="unifiedStage">
           <div class="pages-stack" id="pagesStack"></div>
         </div>
-        <div class="dock">
-          <div class="dock-row" style="justify-content:space-between;">
-            <div style="display:flex;gap:6px;">
-              <button class="btn active" id="modeTextBtn">⌨ نص</button>
-              <button class="btn" id="modePenBtn">✒ قلم</button>
-              <button class="btn" id="recordMeetingBtn">🎙 تسجيل اجتماع</button>
-            </div>
-            <div style="display:flex;gap:6px;" id="penQuickActions">
-              <button class="btn" id="undoStrokeBtn">↶</button>
-              <button class="btn" id="clearStrokesBtn">مسح الرسم</button>
-            </div>
-          </div>
-          <div class="dock-row" id="penToolsRow" style="display:none;">
-            <select class="btn" id="penToolSelect">
-              <option value="FOUNTAIN">حبر سائل</option>
-              <option value="BALLPOINT">قلم جاف</option>
-              <option value="HIGHLIGHTER">هايلايتر</option>
-              <option value="MARKER">ماركر</option>
-              <option value="ERASER_STROKE">ممحاة</option>
+        <!-- Elastic Pull-Up-to-Add-Page Pill -->
+        <div class="pull-add-pill" id="pullAddPill">↑ ارفع الصفحة لفوق لإضافة صفحة جديدة</div>
+
+        <!-- Floating Sub-Strip for Colors / Pen Settings -->
+        <div class="sub-strip" id="subStrip" style="display:none;"></div>
+
+        <!-- Authentic Samsung Notes Single-Row Bottom Toolbar -->
+        <div class="samsung-bottom-bar" id="samsungBottomBar">
+          <button type="button" class="mode-circle-btn" id="modeSwitchCircleBtn" title="تبديل بين النص والقلم">〰</button>
+
+          <!-- TEXT MODE single scrollable row -->
+          <div class="tool-scroll-row" id="textToolRow">
+            <button type="button" class="s-tool" id="txtChecklistBtn" title="مهام">☑</button>
+            <button type="button" class="s-tool" id="txtColorBtn" title="لون النص"><span style="border-bottom:2.5px solid currentColor;padding:0 2px;">T</span></button>
+            <button type="button" class="s-tool" id="txtHighlightBtn" title="تظليل النص"><span style="border:1.5px solid currentColor;border-radius:3px;padding:0 3px;font-size:12px;">T</span></button>
+            <select class="s-select" id="fontSizeSelect" title="حجم الخط">
+              <option value="12">12</option>
+              <option value="14">14</option>
+              <option value="15" selected>15</option>
+              <option value="17">17</option>
+              <option value="20">20</option>
+              <option value="24">24</option>
+              <option value="28">28</option>
+              <option value="32">32</option>
             </select>
-            <input type="range" id="penWidth" min="2" max="20" value="5" style="width:110px;" />
-            <div id="swatchRow" style="display:flex;gap:6px;"></div>
+            <button type="button" class="s-tool" id="txtGeminiBtn" title="Google Gemini AI" style="color:#60a5fa;">✦</button>
+            <button type="button" class="s-tool" id="txtUndoBtn" title="تراجع">↶</button>
+            <button type="button" class="s-tool" id="txtRedoBtn" title="إعادة">↷</button>
+            <button type="button" class="s-tool" id="txtBoldBtn" title="عريض"><b>B</b></button>
+            <button type="button" class="s-tool" id="txtItalicBtn" title="مائل"><i>I</i></button>
+            <button type="button" class="s-tool" id="txtUnderlineBtn" title="تحته خط"><u>U</u></button>
+            <button type="button" class="s-tool" id="txtStrikeBtn" title="يتوسطه خط"><s>S</s></button>
+            <button type="button" class="s-tool" id="txtNumListBtn" title="قائمة مرقمة">1.</button>
+            <button type="button" class="s-tool" id="txtBulListBtn" title="قائمة نقطية">•</button>
+            <button type="button" class="s-tool" id="txtAlignBtn" title="محاذاة">☰</button>
+            <button type="button" class="s-tool" id="txtIndentBtn" title="مسافة بادئة">↦</button>
+            <button type="button" class="s-tool" id="recordMeetingBtn" title="تسجيل اجتماع">🎙</button>
+          </div>
+
+          <!-- PEN MODE single scrollable row -->
+          <div class="tool-scroll-row" id="penToolRow" style="display:none;">
+            <button type="button" class="s-tool active" id="penSelectBtn" title="قلم">🖋</button>
+            <button type="button" class="s-tool" id="highlighterSelectBtn" title="هايلايتر">🖍</button>
+            <button type="button" class="s-tool" id="eraserSelectBtn" title="ممحاة">🧹</button>
+            <button type="button" class="s-tool" id="penGeminiBtn" title="Gemini AI" style="color:#60a5fa;">✦</button>
+            <button type="button" class="s-tool" id="undoStrokeBtn" title="تراجع">↶</button>
+            <button type="button" class="s-tool" id="clearStrokesBtn" title="مسح الرسم">🗑</button>
+            <button type="button" class="s-tool" id="penLockBtn" title="قفل اللمس / رفض راحة اليد">🔓</button>
+            <button type="button" class="s-tool" id="penSettingsToggleBtn" title="نوع القلم والألوان والسمك">⚙</button>
           </div>
         </div>
       </div>

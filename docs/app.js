@@ -133,27 +133,37 @@
     toast._t = setTimeout(() => el.classList.remove("show"), 3200);
   };
 
+  let isReadingMode = false;
+  let penLockedStylusOnly = false;
+  let textUndoStack = [];
+  let textRedoStack = [];
+  let activeSubStrip = null;
+
+  const ensureFormat = (n) => {
+    n.formatState = Object.assign({
+      isBold: false, isItalic: false, isUnderline: false, isStrikethrough: false,
+      fontSizeSp: 15, textColorHex: null, highlightHex: null,
+      alignCenter: false, alignEnd: false, indentLevel: 0
+    }, n.formatState || {});
+    return n.formatState;
+  };
+
   const applyThemeAndLang = () => {
     document.documentElement.dataset.theme = prefs.theme;
     document.documentElement.lang = prefs.lang;
     document.documentElement.dir = prefs.lang === "ar" ? "rtl" : "ltr";
     const ar = prefs.lang === "ar";
-    $("brandTitle").textContent = ar ? "قلم نوتس" : "QalamNotes";
-    $("accountBadge").textContent = prefs.driveEmail || (ar ? "محفوظ محلياً" : "Saved locally");
-    $("newNoteBtn").textContent = ar ? "+ جديد" : "+ New";
-    $("addPageTopBtn").textContent = ar ? "＋ صفحة" : "＋ Page";
-    $("searchInput").placeholder = ar ? "ابحث في الملاحظات والوسوم..." : "Search notes & tags...";
-    $("noteTitle").placeholder = ar ? "عنوان الملاحظة..." : "Note title...";
-    $("tabPage").textContent = ar ? "📄 الصفحات (نص + قلم)" : "📄 Pages (Text + Pen)";
-    $("tabChecklist").textContent = ar ? "☑ المهام" : "☑ Tasks";
-    $("tabMeetings").textContent = ar ? "🎙 الاجتماعات (Gemini)" : "🎙 Meetings (Gemini)";
-    $("modeTextBtn").textContent = ar ? "⌨ نص" : "⌨ Text";
-    $("modePenBtn").textContent = ar ? "✒ قلم" : "✒ Pen";
-    $("recordMeetingBtn").textContent = mediaRecorder ? (ar ? "⏹ إيقاف" : "⏹ Stop") : (ar ? "🎙 تسجيل اجتماع" : "🎙 Record");
-    $("syncBtn").textContent = ar ? "☁️ مزامنة" : "☁️ Sync";
-    $("settingsTitle").textContent = ar ? "الإعدادات والمزامنة" : "Settings & Sync";
-    if ($("liveShareBtn")) $("liveShareBtn").textContent = ar ? "👥 لايف" : "👥 Live";
-    if ($("shareExportBtn")) $("shareExportBtn").textContent = ar ? "↗ تصدير" : "↗ Export";
+    if ($("brandTitle")) $("brandTitle").textContent = ar ? "قلم نوتس" : "QalamNotes";
+    if ($("accountBadge")) $("accountBadge").textContent = prefs.driveEmail || (ar ? "محفوظ محلياً" : "Saved locally");
+    if ($("newNoteBtn")) $("newNoteBtn").textContent = ar ? "+ جديد" : "+ New";
+    if ($("addPageTopBtn")) $("addPageTopBtn").textContent = ar ? "📄 إضافة صفحة جديدة" : "📄 Add new page";
+    if ($("searchInput")) $("searchInput").placeholder = ar ? "ابحث في الملاحظات والوسوم..." : "Search notes & tags...";
+    if ($("noteTitle")) $("noteTitle").placeholder = ar ? "Title / العنوان" : "Title";
+    if ($("settingsTitle")) $("settingsTitle").textContent = ar ? "الإعدادات والمزامنة" : "Settings & Sync";
+    if ($("liveShareBtn")) $("liveShareBtn").textContent = ar ? "👥 مشاركة لايف (.qnote Live)" : "👥 Live Share (.qnote)";
+    if ($("shareExportBtn")) $("shareExportBtn").textContent = ar ? "↗ مشاركة / تصدير (.qnote / Word / PDF)" : "↗ Share / Export (.qnote / Word / PDF)";
+    if ($("syncBtn")) $("syncBtn").textContent = ar ? "☁️ مزامنة Google Drive" : "☁️ Sync Google Drive";
+    if ($("recordMeetingBtn")) $("recordMeetingBtn").title = mediaRecorder ? (ar ? "إيقاف التسجيل" : "Stop recording") : (ar ? "تسجيل اجتماع" : "Record meeting");
     if ($("geminiBannerBtn")) {
       const ready = Boolean((prefs.geminiApiKey || "").trim());
       $("geminiBannerBtn").textContent = ready
@@ -167,6 +177,27 @@
       $("liveStatusPill").textContent = isLive ? (ar ? "● لايف" : "● Live") : "";
     }
     if ($("zoomResetBtn")) $("zoomResetBtn").textContent = `${Math.round(noteZoom * 100)}%`;
+    if ($("readingModeBtn")) {
+      $("readingModeBtn").classList.toggle("active", isReadingMode);
+      $("readingModeBtn").textContent = isReadingMode ? "✏️" : "📖";
+    }
+    if ($("samsungBottomBar")) $("samsungBottomBar").style.display = isReadingMode ? "none" : "flex";
+    if ($("modeSwitchCircleBtn")) $("modeSwitchCircleBtn").textContent = inputMode === "TEXT" ? "〰" : "⌨";
+    if ($("textToolRow")) $("textToolRow").style.display = inputMode === "TEXT" ? "flex" : "none";
+    if ($("penToolRow")) $("penToolRow").style.display = inputMode === "PEN" ? "flex" : "none";
+    if ($("penLockBtn")) $("penLockBtn").textContent = penLockedStylusOnly ? "🔒" : "🔓";
+    if ($("openTabsBar")) $("openTabsBar").style.display = openTabIds.length > 1 ? "flex" : "none";
+    if ($("subTabsRow")) $("subTabsRow").style.display = activeTab === "page" ? "none" : "flex";
+    if (n && $("fontSizeSelect")) {
+      const f = ensureFormat(n);
+      $("fontSizeSelect").value = String(f.fontSizeSp || 15);
+      if ($("txtBoldBtn")) $("txtBoldBtn").classList.toggle("active", !!f.isBold);
+      if ($("txtItalicBtn")) $("txtItalicBtn").classList.toggle("active", !!f.isItalic);
+      if ($("txtUnderlineBtn")) $("txtUnderlineBtn").classList.toggle("active", !!f.isUnderline);
+      if ($("txtStrikeBtn")) $("txtStrikeBtn").classList.toggle("active", !!f.isStrikethrough);
+      if ($("txtAlignBtn")) $("txtAlignBtn").classList.toggle("active", !!(f.alignCenter || f.alignEnd));
+      if ($("txtIndentBtn")) $("txtIndentBtn").classList.toggle("active", (f.indentLevel || 0) > 0);
+    }
   };
 
   const setNoteZoom = (z) => {
@@ -465,18 +496,18 @@
     if (!n) { stack.innerHTML = ""; return; }
     const total = ensurePageCount(n);
     const ar = prefs.lang === "ar";
+    const fmt = ensureFormat(n);
     const templateClass = n.pageTemplate === "GRID" ? "paper-grid"
       : n.pageTemplate === "DOTTED" ? "paper-dotted"
       : n.pageTemplate === "BLANK" ? "" : "paper-lined";
-    const bgHex = n.paperColorHex || "#FFFFFF";
+    const rawBg = n.paperColorHex || "#FFFFFF";
+    const bgHex = (prefs.theme === "dark" && rawBg.toUpperCase() === "#FFFFFF") ? "#000000" : rawBg;
     const hex = bgHex.replace("#", "");
     const lum = (0.299 * (parseInt(hex.slice(0, 2), 16) || 255) +
       0.587 * (parseInt(hex.slice(2, 4), 16) || 255) +
       0.114 * (parseInt(hex.slice(4, 6), 16) || 255)) / 255;
-    const inkColor = lum < 0.4 ? "#F1F5F9" : "#0F172A";
-    const badgeStyle = lum < 0.4
-      ? "background:rgba(255,255,255,0.16);color:#F1F5F9;"
-      : "background:rgba(15,23,42,0.08);color:#334155;";
+    const defaultInk = lum < 0.4 ? "#F1F5F9" : "#0F172A";
+    const badgeColor = lum < 0.4 ? "rgba(255,255,255,0.42)" : "rgba(100,116,139,0.72)";
 
     stack.innerHTML = "";
 
@@ -485,20 +516,32 @@
       sheet.className = `page-sheet ${templateClass}`;
       sheet.dataset.pageIndex = String(p);
       sheet.style.backgroundColor = bgHex;
+      sheet.style.borderRadius = "2px";
 
       if (p === 0) {
         const ta = document.createElement("textarea");
         ta.className = "text-layer";
         ta.id = "noteBody";
-        ta.placeholder = ar
-          ? "اكتب ملاحظاتك هنا أو بدّل لوضع القلم للرسم على نفس الصفحة..."
-          : "Type here or switch to Pen to draw on the same page...";
+        ta.readOnly = isReadingMode;
+        ta.placeholder = isReadingMode ? "" : (ar ? "اكتب هنا أو اضغط 〰 للكتابة بالقلم..." : "Type here or tap 〰 for Pen mode...");
         ta.value = n.bodyText || "";
-        ta.style.color = inkColor;
+        ta.style.color = fmt.textColorHex || defaultInk;
+        ta.style.backgroundColor = fmt.highlightHex || "transparent";
+        ta.style.fontSize = `${fmt.fontSizeSp || 15}px`;
+        ta.style.fontWeight = fmt.isBold ? "700" : "400";
+        ta.style.fontStyle = fmt.isItalic ? "italic" : "normal";
+        const decos = [];
+        if (fmt.isUnderline) decos.push("underline");
+        if (fmt.isStrikethrough) decos.push("line-through");
+        ta.style.textDecoration = decos.join(" ") || "none";
+        ta.style.textAlign = fmt.alignCenter ? "center" : (fmt.alignEnd ? (ar ? "left" : "right") : "start");
+        ta.style.paddingInlineStart = `${32 + (fmt.indentLevel || 0) * 24}px`;
         ta.oninput = (e) => {
+          textUndoStack.push(n.bodyText || "");
+          if (textUndoStack.length > 50) textUndoStack.shift();
+          textRedoStack = [];
           n.bodyText = e.target.value;
           markDirty(n);
-          // Expand first page smoothly when typing long notes
           const extra = Math.max(760, e.target.scrollHeight + 80);
           sheet.style.minHeight = extra + "px";
           redrawPageCanvas(canvas, p, n);
@@ -507,28 +550,20 @@
       }
 
       const canvas = document.createElement("canvas");
-      canvas.className = `ink-canvas ${inputMode === "PEN" ? "drawing" : "pass-through"}`;
+      canvas.className = `ink-canvas ${!isReadingMode && inputMode === "PEN" ? "drawing" : "pass-through"}`;
       canvas.dataset.pageIndex = String(p);
       bindCanvasEvents(canvas, p);
       sheet.appendChild(canvas);
 
       const badge = document.createElement("div");
       badge.className = "page-badge";
-      badge.style.cssText = badgeStyle;
-      badge.textContent = `${p + 1} / ${total}`;
+      badge.style.cssText = `background:transparent;color:${badgeColor};font-size:11px;padding:2px 8px;`;
+      badge.textContent = `${p + 1}/${total}`;
       sheet.appendChild(badge);
 
       stack.appendChild(sheet);
       setTimeout(() => redrawPageCanvas(canvas, p, n), 0);
     }
-
-    // Trailing dashed "Next page" card at the bottom of the vertical stack
-    const addCard = document.createElement("button");
-    addCard.className = "add-page-card";
-    addCard.type = "button";
-    addCard.textContent = ar ? `＋ إضافة صفحة جديدة (${total + 1})` : `＋ Add next page (${total + 1})`;
-    addCard.onclick = () => appendNewPage(true);
-    stack.appendChild(addCard);
   };
 
   const redrawAllCanvases = () => {
@@ -602,7 +637,9 @@
       };
     };
     canvas.addEventListener("pointerdown", (e) => {
+      if (isReadingMode) return;
       if (inputMode !== "PEN" && e.pointerType !== "pen") return;
+      if (penLockedStylusOnly && e.pointerType !== "pen") return;
       if (!e.isPrimary) { drawing = false; pts = []; return; }
       const n = activeNote();
       if (!n) return;
@@ -679,19 +716,78 @@
     canvas.addEventListener("pointercancel", finish);
   };
 
-  // Auto-append next page when scrolling past the end of the last non-empty page!
+  // True Samsung Notes Pull-Up-to-Add-Page gesture (wheel overscroll OR touch pull-up — works even on blank 1/1!)
   const initScrollAutoPagination = () => {
     const stage = $("unifiedStage");
+    const pill = $("pullAddPill");
+    if (!stage) return;
+    let pullAccum = 0;
+    let resetTimer = null;
+    const threshold = 95;
+
+    const showPull = (px) => {
+      if (!pill || isReadingMode || activeTab !== "page") return;
+      const ar = prefs.lang === "ar";
+      const n = activeNote();
+      const nextNum = n ? ensurePageCount(n) + 1 : 2;
+      if (px > 10) {
+        pill.classList.add("show");
+        const ready = px >= threshold;
+        pill.classList.toggle("ready", ready);
+        pill.textContent = ready
+          ? (ar ? `✓ تم إضافة صفحة ${nextNum}` : `✓ Adding page ${nextNum}`)
+          : (ar ? `↑ ارفع الصفحة لفوق لإضافة صفحة ${nextNum}` : `↑ Pull up to add page ${nextNum}`);
+      } else {
+        pill.classList.remove("show", "ready");
+      }
+    };
+
     stage.addEventListener("scroll", () => {
       updatePageIndicator();
-      const n = activeNote();
-      if (!n || activeTab !== "page") return;
-      const nearBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 24;
-      const total = ensurePageCount(n);
-      if (nearBottom && autoAppendGuardCount !== total && pageHasContent(n, total - 1)) {
-        autoAppendGuardCount = total;
-        appendNewPage(false);
+    }, { passive: true });
+
+    // MacBook trackpad / Windows mouse wheel overscroll down at bottom of last page
+    stage.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.metaKey || activeTab !== "page" || isReadingMode) return;
+      const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 4;
+      if (atBottom && e.deltaY > 0) {
+        pullAccum += e.deltaY;
+        showPull(pullAccum);
+        clearTimeout(resetTimer);
+        if (pullAccum >= threshold) {
+          pullAccum = 0;
+          appendNewPage(true);
+          setTimeout(() => showPull(0), 650);
+        } else {
+          resetTimer = setTimeout(() => { pullAccum = 0; showPull(0); }, 450);
+        }
+      } else {
+        pullAccum = 0;
+        showPull(0);
       }
+    }, { passive: true });
+
+    // Touch screen pull-up at bottom edge of last page
+    let touchStartY = 0;
+    let touchPull = 0;
+    stage.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 1) touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+    stage.addEventListener("touchmove", (e) => {
+      if (e.touches.length !== 1 || activeTab !== "page" || isReadingMode) return;
+      const atBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 4;
+      const dy = touchStartY - e.touches[0].clientY;
+      if (atBottom && dy > 0) {
+        touchPull = dy;
+        showPull(touchPull);
+      }
+    }, { passive: true });
+    stage.addEventListener("touchend", () => {
+      if (touchPull >= threshold) {
+        appendNewPage(true);
+      }
+      touchPull = 0;
+      setTimeout(() => showPull(0), 250);
     }, { passive: true });
   };
 
@@ -1406,37 +1502,193 @@
     toast(prefs.lang === "ar" ? "تم استيراد الصوت — اضغط تفريغ (Gemini)" : "Audio imported — click Transcribe");
   };
 
+  // --- Samsung Notes Top Popover Menus & Reading Mode ---
+  const closePopovers = () => {
+    $("insertPopover")?.classList.remove("open");
+    $("morePopover")?.classList.remove("open");
+  };
+  if ($("insertMenuBtn")) $("insertMenuBtn").onclick = (e) => {
+    e.stopPropagation();
+    const was = $("insertPopover").classList.contains("open");
+    closePopovers();
+    if (!was) $("insertPopover").classList.add("open");
+  };
+  if ($("moreMenuBtn")) $("moreMenuBtn").onclick = (e) => {
+    e.stopPropagation();
+    const was = $("morePopover").classList.contains("open");
+    closePopovers();
+    if (!was) $("morePopover").classList.add("open");
+  };
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".menu-anchor")) closePopovers();
+  });
+  if ($("openMeetingsMenuBtn")) $("openMeetingsMenuBtn").onclick = () => { closePopovers(); switchTab("meetings"); };
+  if ($("openChecklistMenuBtn")) $("openChecklistMenuBtn").onclick = () => { closePopovers(); switchTab("checklist"); };
+  if ($("readingModeBtn")) $("readingModeBtn").onclick = () => {
+    isReadingMode = !isReadingMode;
+    activeSubStrip = null;
+    if ($("subStrip")) $("subStrip").style.display = "none";
+    applyThemeAndLang();
+    renderStackedPages();
+  };
+
+  // --- Floating Sub-Strip (Text Color / Highlight / Pen Settings) ---
+  const renderSubStrip = (kind) => {
+    const strip = $("subStrip");
+    if (!strip) return;
+    if (!kind || activeSubStrip === kind) {
+      activeSubStrip = null;
+      strip.style.display = "none";
+      return;
+    }
+    activeSubStrip = kind;
+    strip.style.display = "flex";
+    const n = activeNote(); if (!n) return;
+    const fmt = ensureFormat(n);
+    const ar = prefs.lang === "ar";
+    if (kind === "TEXT_COLOR") {
+      const colors = ["#F1F5F9", "#0F172A", "#2563EB", "#DC2626", "#059669", "#7C3AED", "#EA580C", "#CA8A04"];
+      strip.innerHTML = `<small style="color:var(--muted);">${ar ? "لون النص:" : "Text:"}</small>` +
+        colors.map((c) => `<div class="swatch ${fmt.textColorHex === c ? "active" : ""}" style="background:${c};border:1px solid #64748b;" data-tc="${c}"></div>`).join("") +
+        `<button class="btn" id="tcAutoBtn">${ar ? "تلقائي" : "Auto"}</button>`;
+      strip.querySelectorAll("[data-tc]").forEach((el) => el.onclick = () => {
+        fmt.textColorHex = el.dataset.tc; markDirty(n); renderStackedPages(); renderSubStrip(null);
+      });
+      $("tcAutoBtn").onclick = () => { fmt.textColorHex = null; markDirty(n); renderStackedPages(); renderSubStrip(null); };
+    } else if (kind === "TEXT_HIGHLIGHT") {
+      const bgs = [null, "#FEF08A", "#BBF7D0", "#BAE6FD", "#FBCFE8", "#DDD6FE", "#FED7AA", "#334155"];
+      strip.innerHTML = `<small style="color:var(--muted);">${ar ? "تظليل:" : "Highlight:"}</small>` +
+        bgs.map((c) => `<div class="swatch ${fmt.highlightHex === c ? "active" : ""}" style="background:${c || "transparent"};border:1px solid #64748b;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;font-size:11px;" data-hc="${c || ""}">${c ? "" : "×"}</div>`).join("");
+      strip.querySelectorAll("[data-hc]").forEach((el) => el.onclick = () => {
+        fmt.highlightHex = el.dataset.hc || null; markDirty(n); renderStackedPages(); renderSubStrip(null);
+      });
+    } else if (kind === "PEN") {
+      strip.innerHTML = `
+        <select class="btn" id="penToolSelect">
+          <option value="FOUNTAIN" ${activePenTool === "FOUNTAIN" ? "selected" : ""}>${ar ? "حبر سائل" : "Fountain"}</option>
+          <option value="BALLPOINT" ${activePenTool === "BALLPOINT" ? "selected" : ""}>${ar ? "قلم جاف" : "Ballpoint"}</option>
+          <option value="MARKER" ${activePenTool === "MARKER" ? "selected" : ""}>${ar ? "ماركر" : "Marker"}</option>
+          <option value="HIGHLIGHTER" ${activePenTool === "HIGHLIGHTER" ? "selected" : ""}>${ar ? "هايلايتر" : "Highlighter"}</option>
+        </select>
+        <input type="range" id="penWidth" min="2" max="20" value="${activePenWidth}" style="width:110px;" />
+        ${INK_COLORS.map((c) => `<div class="swatch ${activeInkColor === c ? "active" : ""}" style="background:${c};border:1px solid #64748b;" data-ic="${c}"></div>`).join("")}
+      `;
+      $("penToolSelect").onchange = (e) => activePenTool = e.target.value;
+      $("penWidth").oninput = (e) => activePenWidth = Number(e.target.value);
+      strip.querySelectorAll("[data-ic]").forEach((el) => el.onclick = () => {
+        activeInkColor = el.dataset.ic;
+        strip.querySelectorAll("[data-ic]").forEach((x) => x.classList.remove("active"));
+        el.classList.add("active");
+      });
+    }
+  };
+
+  // --- Circular Mode Switcher (Text ⇄ Pen) ---
+  if ($("modeSwitchCircleBtn")) $("modeSwitchCircleBtn").onclick = () => {
+    inputMode = inputMode === "TEXT" ? "PEN" : "TEXT";
+    activeSubStrip = null;
+    if ($("subStrip")) $("subStrip").style.display = "none";
+    if (inputMode === "PEN" && prefs.theme === "dark" && activeInkColor === "#0F172A") activeInkColor = "#FFFFFF";
+    applyThemeAndLang();
+    redrawAllCanvases();
+  };
+
+  // Text formatting tools (Samsung Notes screenshots 1 & 4)
+  if ($("txtChecklistBtn")) $("txtChecklistBtn").onclick = () => switchTab("checklist");
+  if ($("txtColorBtn")) $("txtColorBtn").onclick = () => renderSubStrip("TEXT_COLOR");
+  if ($("txtHighlightBtn")) $("txtHighlightBtn").onclick = () => renderSubStrip("TEXT_HIGHLIGHT");
+  if ($("txtGeminiBtn")) $("txtGeminiBtn").onclick = () => { openSettings(); setTimeout(() => $("geminiKeyInput").focus(), 100); };
+  if ($("fontSizeSelect")) $("fontSizeSelect").onchange = (e) => {
+    const n = activeNote(); if (!n) return;
+    ensureFormat(n).fontSizeSp = Number(e.target.value);
+    markDirty(n); renderStackedPages();
+  };
+  if ($("txtUndoBtn")) $("txtUndoBtn").onclick = () => {
+    const n = activeNote(); if (!n || !textUndoStack.length) return;
+    textRedoStack.push(n.bodyText || "");
+    n.bodyText = textUndoStack.pop();
+    markDirty(n); renderStackedPages();
+  };
+  if ($("txtRedoBtn")) $("txtRedoBtn").onclick = () => {
+    const n = activeNote(); if (!n || !textRedoStack.length) return;
+    textUndoStack.push(n.bodyText || "");
+    n.bodyText = textRedoStack.pop();
+    markDirty(n); renderStackedPages();
+  };
+  const toggleFmt = (key) => {
+    const n = activeNote(); if (!n) return;
+    const f = ensureFormat(n);
+    f[key] = !f[key];
+    markDirty(n); applyThemeAndLang(); renderStackedPages();
+  };
+  if ($("txtBoldBtn")) $("txtBoldBtn").onclick = () => toggleFmt("isBold");
+  if ($("txtItalicBtn")) $("txtItalicBtn").onclick = () => toggleFmt("isItalic");
+  if ($("txtUnderlineBtn")) $("txtUnderlineBtn").onclick = () => toggleFmt("isUnderline");
+  if ($("txtStrikeBtn")) $("txtStrikeBtn").onclick = () => toggleFmt("isStrikethrough");
+  if ($("txtAlignBtn")) $("txtAlignBtn").onclick = () => {
+    const n = activeNote(); if (!n) return;
+    const f = ensureFormat(n);
+    if (!f.alignCenter && !f.alignEnd) { f.alignCenter = true; f.alignEnd = false; }
+    else if (f.alignCenter) { f.alignCenter = false; f.alignEnd = true; }
+    else { f.alignCenter = false; f.alignEnd = false; }
+    markDirty(n); applyThemeAndLang(); renderStackedPages();
+  };
+  if ($("txtIndentBtn")) $("txtIndentBtn").onclick = () => {
+    const n = activeNote(); if (!n) return;
+    const f = ensureFormat(n);
+    f.indentLevel = ((f.indentLevel || 0) + 1) % 4;
+    markDirty(n); applyThemeAndLang(); renderStackedPages();
+  };
+  if ($("txtNumListBtn")) $("txtNumListBtn").onclick = () => {
+    const n = activeNote(); if (!n) return;
+    const count = (n.bodyText || "").split("\n").filter((l) => /^\s*\d+\./.test(l)).length + 1;
+    const p = (!n.bodyText || n.bodyText.endsWith("\n")) ? `${count}. ` : `\n${count}. `;
+    n.bodyText = (n.bodyText || "") + p; markDirty(n); renderStackedPages();
+  };
+  if ($("txtBulListBtn")) $("txtBulListBtn").onclick = () => {
+    const n = activeNote(); if (!n) return;
+    const p = (!n.bodyText || n.bodyText.endsWith("\n")) ? "• " : "\n• ";
+    n.bodyText = (n.bodyText || "") + p; markDirty(n); renderStackedPages();
+  };
+
+  // Pen tools (Samsung Notes screenshots 2 & 3)
+  const setPenActive = (tool, btnId) => {
+    activePenTool = tool;
+    ["penSelectBtn", "highlighterSelectBtn", "eraserSelectBtn"].forEach((id) => $(id)?.classList.toggle("active", id === btnId));
+  };
+  if ($("penSelectBtn")) $("penSelectBtn").onclick = () => {
+    if (activePenTool !== "HIGHLIGHTER" && activePenTool !== "ERASER_STROKE") renderSubStrip("PEN");
+    else setPenActive("FOUNTAIN", "penSelectBtn");
+  };
+  if ($("highlighterSelectBtn")) $("highlighterSelectBtn").onclick = () => {
+    if (activePenTool === "HIGHLIGHTER") renderSubStrip("PEN");
+    else setPenActive("HIGHLIGHTER", "highlighterSelectBtn");
+  };
+  if ($("eraserSelectBtn")) $("eraserSelectBtn").onclick = () => {
+    setPenActive("ERASER_STROKE", "eraserSelectBtn");
+    activeSubStrip = null; if ($("subStrip")) $("subStrip").style.display = "none";
+  };
+  if ($("penGeminiBtn")) $("penGeminiBtn").onclick = () => { openSettings(); setTimeout(() => $("geminiKeyInput").focus(), 100); };
+  if ($("penLockBtn")) $("penLockBtn").onclick = () => {
+    penLockedStylusOnly = !penLockedStylusOnly;
+    applyThemeAndLang();
+    toast(prefs.lang === "ar"
+      ? (penLockedStylusOnly ? "تم قفل اللمس — القلم فقط يكتب 🔒" : "تم فتح الرسم باللمس والقلم 🔓")
+      : (penLockedStylusOnly ? "Stylus-only palm lock ON 🔒" : "Touch & stylus unlocked 🔓"));
+  };
+  if ($("penSettingsToggleBtn")) $("penSettingsToggleBtn").onclick = () => renderSubStrip("PEN");
+
   document.querySelectorAll(".tab-btn").forEach((b) => b.onclick = () => switchTab(b.dataset.tab));
-  $("modeTextBtn").onclick = () => {
-    inputMode = "TEXT";
-    $("modeTextBtn").classList.add("active"); $("modePenBtn").classList.remove("active");
-    $("penToolsRow").style.display = "none";
-    redrawAllCanvases();
-  };
-  $("modePenBtn").onclick = () => {
-    inputMode = "PEN";
-    $("modePenBtn").classList.add("active"); $("modeTextBtn").classList.remove("active");
-    $("penToolsRow").style.display = "flex";
-    redrawAllCanvases();
-  };
-  $("penToolSelect").onchange = (e) => activePenTool = e.target.value;
-  $("penWidth").oninput = (e) => activePenWidth = Number(e.target.value);
-  $("undoStrokeBtn").onclick = () => {
+  if ($("undoStrokeBtn")) $("undoStrokeBtn").onclick = () => {
     const n = activeNote(); if (!n || !strokeUndoStack.length) return;
     n.strokes = JSON.parse(strokeUndoStack.pop());
     markDirty(n); redrawAllCanvases();
   };
-  $("clearStrokesBtn").onclick = () => {
+  if ($("clearStrokesBtn")) $("clearStrokesBtn").onclick = () => {
     const n = activeNote(); if (!n) return;
     strokeUndoStack.push(JSON.stringify(n.strokes || []));
     n.strokes = []; markDirty(n); redrawAllCanvases();
   };
-  $("swatchRow").innerHTML = INK_COLORS.map((c, i) => `<div class="swatch ${i === 0 ? "active" : ""}" style="background:${c};" data-c="${c}"></div>`).join("");
-  $("swatchRow").querySelectorAll(".swatch").forEach((el) => el.onclick = () => {
-    activeInkColor = el.dataset.c;
-    $("swatchRow").querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
-    el.classList.add("active");
-  });
 
   $("addTaskBtn").onclick = () => {
     const n = activeNote(); const val = $("newTaskInput").value.trim();

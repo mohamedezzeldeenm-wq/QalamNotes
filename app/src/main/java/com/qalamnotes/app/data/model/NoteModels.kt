@@ -156,11 +156,13 @@ data class TextFormatState(
     val isUnderline: Boolean = false,
     val isStrikethrough: Boolean = false,
     val headingLevel: Int = 0, // 0=body, 1=H1, 2=H2
-    val fontSizeSp: Float = 16f,
+    val fontSizeSp: Float = 15f,
     val textColorHex: String? = null,
     val highlightHex: String? = null,
     val alignEnd: Boolean = false,
-    val alignCenter: Boolean = false
+    val alignCenter: Boolean = false,
+    val indentLevel: Int = 0,
+    val lineHeightMultiplier: Float = 1.52f
 )
 
 @Serializable
