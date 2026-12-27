@@ -50,6 +50,7 @@ import com.qalamnotes.app.core.i18n.AppLanguage
 import com.qalamnotes.app.core.i18n.LocalStrings
 import com.qalamnotes.app.core.theme.ThemeMode
 import com.qalamnotes.app.ui.components.PinLockDialog
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,8 +74,15 @@ fun SettingsScreen(
     val chargingOnlySync by app.prefs.chargingOnlySync.collectAsState()
     val autoEmptyTrash by app.prefs.autoEmptyTrash.collectAsState()
     val hasPin by app.prefs.hasPin.collectAsState()
+    val geminiApiKey by app.prefs.geminiApiKey.collectAsState()
+    val geminiModel by app.prefs.geminiModel.collectAsState()
+    val meetingLang by app.prefs.meetingLanguageHint.collectAsState()
 
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     var showPinDialog by remember { mutableStateOf(false) }
+    var apiKeyInput by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
+    var keyVisible by remember { mutableStateOf(false) }
+    var testingKey by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -107,6 +115,89 @@ fun SettingsScreen(
                             label = { Text(lang.displayName) }
                         )
                     }
+                }
+            }
+
+            // Google Gemini AI (Meeting Transcription & Summaries)
+            SettingsSection(title = s.geminiSectionTitle, icon = Icons.Rounded.CloudSync) {
+                Text(
+                    s.geminiKeyHelper,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = apiKeyInput,
+                    onValueChange = {
+                        apiKeyInput = it
+                        app.prefs.setGeminiApiKey(it)
+                    },
+                    label = { Text(s.geminiApiKeyLabel) },
+                    placeholder = { Text(s.geminiApiKeyHint) },
+                    singleLine = true,
+                    visualTransformation = if (keyVisible) {
+                        androidx.compose.ui.text.input.VisualTransformation.None
+                    } else {
+                        androidx.compose.ui.text.input.PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        TextButton(onClick = { keyVisible = !keyVisible }) {
+                            Text(if (keyVisible) "Hide" else "Show", style = MaterialTheme.typography.labelSmall)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            testingKey = true
+                            scope.launch {
+                                val res = app.geminiClient.testApiKey(apiKeyInput, geminiModel)
+                                testingKey = false
+                                val msg = res.fold(
+                                    onSuccess = { s.geminiKeyValid },
+                                    onFailure = { "${s.error}: ${it.localizedMessage}" }
+                                )
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        },
+                        enabled = apiKeyInput.isNotBlank() && !testingKey
+                    ) {
+                        Text(if (testingKey) "..." else s.geminiTestKey)
+                    }
+                    if (apiKeyInput.isNotBlank()) {
+                        TextButton(onClick = {
+                            apiKeyInput = ""
+                            app.prefs.setGeminiApiKey("")
+                        }) { Text(s.geminiClearKey, color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+                Text(s.geminiModelLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("gemini-2.5-flash", "gemini-2.5-pro").forEach { m ->
+                        FilterChip(
+                            selected = geminiModel == m,
+                            onClick = { app.prefs.setGeminiModel(m) },
+                            label = { Text(m) }
+                        )
+                    }
+                }
+                Text(s.meetingLanguage, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = meetingLang == "AUTO",
+                        onClick = { app.prefs.setMeetingLanguageHint("AUTO") },
+                        label = { Text(s.langAuto, style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = meetingLang == "ARABIC",
+                        onClick = { app.prefs.setMeetingLanguageHint("ARABIC") },
+                        label = { Text(s.langArabic, style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = meetingLang == "ENGLISH",
+                        onClick = { app.prefs.setMeetingLanguageHint("ENGLISH") },
+                        label = { Text(s.langEnglish, style = MaterialTheme.typography.labelSmall) }
+                    )
                 }
             }
 

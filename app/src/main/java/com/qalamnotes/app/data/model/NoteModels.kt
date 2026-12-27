@@ -78,11 +78,17 @@ enum class SortMode {
 }
 
 enum class EditorTab {
-    TEXT,
-    DRAW,
+    PAGE,
     CHECKLIST,
     AUDIO,
     PDF
+}
+
+@Serializable
+enum class MeetingLanguageHint {
+    AUTO,
+    ARABIC,
+    ENGLISH
 }
 
 @Serializable
@@ -128,7 +134,10 @@ data class AudioAttachment(
     val title: String,
     val durationMs: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
-    val bookmarks: List<AudioBookmark> = emptyList()
+    val bookmarks: List<AudioBookmark> = emptyList(),
+    val transcript: String = "",
+    val summary: String = "",
+    val languageHint: String = MeetingLanguageHint.AUTO.name
 )
 
 @Serializable

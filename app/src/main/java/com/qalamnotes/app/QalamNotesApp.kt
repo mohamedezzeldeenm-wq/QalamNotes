@@ -7,6 +7,7 @@ import com.qalamnotes.app.core.storage.PreferencesManager
 import com.qalamnotes.app.data.local.AppDatabase
 import com.qalamnotes.app.data.repository.NotesRepository
 import com.qalamnotes.app.engine.AudioEngine
+import com.qalamnotes.app.engine.GeminiClient
 import com.qalamnotes.app.sync.GoogleDriveClient
 import com.qalamnotes.app.sync.LocalBackupManager
 import com.qalamnotes.app.sync.SyncEngine
@@ -36,6 +37,8 @@ class QalamNotesApp : Application() {
         private set
     lateinit var audioEngine: AudioEngine
         private set
+    lateinit var geminiClient: GeminiClient
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -50,6 +53,7 @@ class QalamNotesApp : Application() {
         syncEngine = SyncEngine(driveClient, repository, prefs)
         backupManager = LocalBackupManager(this, repository, fileManager, prefs)
         audioEngine = AudioEngine(this)
+        geminiClient = GeminiClient()
 
         appScope.launch {
             repository.seedInitialDataIfNeeded()

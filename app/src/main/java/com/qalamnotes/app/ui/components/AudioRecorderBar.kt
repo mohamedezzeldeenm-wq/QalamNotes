@@ -2,6 +2,7 @@ package com.qalamnotes.app.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -21,17 +22,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PostAdd
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Transcribe
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,6 +54,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,8 +68,12 @@ import com.qalamnotes.app.core.storage.FileManager
 import com.qalamnotes.app.core.theme.DangerRed
 import com.qalamnotes.app.data.model.AudioAttachment
 import com.qalamnotes.app.data.model.AudioBookmark
+import com.qalamnotes.app.data.model.MeetingLanguageHint
 import com.qalamnotes.app.engine.AudioEngine
+import com.qalamnotes.app.engine.GeminiClient
+import com.qalamnotes.app.engine.GeminiResult
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
 
@@ -69,11 +82,18 @@ fun AudioRecorderView(
     recordings: List<AudioAttachment>,
     audioEngine: AudioEngine,
     fileManager: FileManager,
+    geminiClient: GeminiClient,
+    geminiApiKey: String,
+    geminiModel: String,
+    defaultLanguageHint: MeetingLanguageHint,
     onRecordingsChanged: (List<AudioAttachment>) -> Unit,
+    onInsertTranscriptToNote: (String) -> Unit,
+    onAddActionItemsToChecklist: (List<String>) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val s = LocalStrings.current
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var isRecording by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
@@ -86,6 +106,10 @@ fun AudioRecorderView(
     var playPosMs by remember { mutableIntStateOf(0) }
     var playDurMs by remember { mutableIntStateOf(1) }
     var playSpeed by remember { mutableFloatStateOf(1f) }
+
+    var selectedLang by remember(defaultLanguageHint) { mutableStateOf(defaultLanguageHint) }
+    var transcribingId by remember { mutableStateOf<String?>(null) }
+    var lastActionItemsById by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
 
     fun beginRecording() {
         val file = fileManager.createAudioFile()
@@ -114,7 +138,7 @@ fun AudioRecorderView(
             elapsedMs = audioEngine.currentElapsedMs()
             waveformBars.add(audioEngine.maxAmplitude())
             if (waveformBars.size > 38) waveformBars.removeAt(0)
-            delay(120)
+            delay(140)
         }
     }
 
@@ -124,13 +148,51 @@ fun AudioRecorderView(
             if (!audioEngine.isPlaying() && playPosMs > 0) {
                 playingId = null
             }
-            delay(180)
+            delay(200)
         }
     }
 
     DisposableEffect(Unit) {
-        onDispose {
-            audioEngine.stopPlayback()
+        onDispose { audioEngine.stopPlayback() }
+    }
+
+    fun runGemini(rec: AudioAttachment, includeSummary: Boolean) {
+        if (geminiApiKey.isBlank()) {
+            Toast.makeText(context, s.geminiKeyMissingHint, Toast.LENGTH_LONG).show()
+            return
+        }
+        val file = File(rec.filePath)
+        if (!file.exists()) return
+        transcribingId = rec.id
+        scope.launch {
+            when (val res = geminiClient.transcribeMeeting(
+                apiKey = geminiApiKey,
+                model = geminiModel,
+                audioFile = file,
+                languageHint = selectedLang,
+                includeSummary = includeSummary
+            )) {
+                is GeminiResult.Success -> {
+                    val data = res.data
+                    val updated = recordings.map {
+                        if (it.id == rec.id) {
+                            it.copy(
+                                transcript = data.transcript,
+                                summary = if (data.summary.isNotBlank()) data.summary else it.summary,
+                                languageHint = selectedLang.name
+                            )
+                        } else it
+                    }
+                    onRecordingsChanged(updated)
+                    if (data.actionItems.isNotEmpty()) {
+                        lastActionItemsById = lastActionItemsById + (rec.id to data.actionItems)
+                    }
+                }
+                is GeminiResult.Error -> {
+                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                }
+            }
+            transcribingId = null
         }
     }
 
@@ -138,7 +200,7 @@ fun AudioRecorderView(
         modifier = modifier
             .fillMaxSize()
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Recorder card
         Surface(
@@ -148,7 +210,7 @@ fun AudioRecorderView(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -157,13 +219,13 @@ fun AudioRecorderView(
                     color = if (isRecording) DangerRed else MaterialTheme.colorScheme.onSurface
                 )
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
                 // Live waveform visualizer
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                         .padding(horizontal = 8.dp),
@@ -185,7 +247,7 @@ fun AudioRecorderView(
                             Box(
                                 modifier = Modifier
                                     .width(4.dp)
-                                    .height((amp * 40f).coerceIn(6f, 40f).dp)
+                                    .height((amp * 36f).coerceIn(6f, 36f).dp)
                                     .clip(RoundedCornerShape(2.dp))
                                     .background(if (isPaused) MaterialTheme.colorScheme.outline else DangerRed)
                             )
@@ -193,8 +255,29 @@ fun AudioRecorderView(
                     }
                 }
 
+                Spacer(Modifier.height(10.dp))
+
+                // Gemini transcription language selector
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = selectedLang == MeetingLanguageHint.AUTO,
+                        onClick = { selectedLang = MeetingLanguageHint.AUTO },
+                        label = { Text(s.langAuto, style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = selectedLang == MeetingLanguageHint.ARABIC,
+                        onClick = { selectedLang = MeetingLanguageHint.ARABIC },
+                        label = { Text(s.langArabic, style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = selectedLang == MeetingLanguageHint.ENGLISH,
+                        onClick = { selectedLang = MeetingLanguageHint.ENGLISH },
+                        label = { Text(s.langEnglish, style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+
                 if (permissionDenied) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         s.audioPermissionRequired,
                         style = MaterialTheme.typography.labelSmall,
@@ -202,7 +285,7 @@ fun AudioRecorderView(
                     )
                 }
 
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -275,9 +358,10 @@ fun AudioRecorderView(
                                     val newRec = AudioAttachment(
                                         id = UUID.randomUUID().toString(),
                                         filePath = file.absolutePath,
-                                        title = "${s.voiceNote} #${recordings.size + 1}",
+                                        title = "${s.recordMeeting} #${recordings.size + 1}",
                                         durationMs = dur,
-                                        bookmarks = pendingBookmarks.toList()
+                                        bookmarks = pendingBookmarks.toList(),
+                                        languageHint = selectedLang.name
                                     )
                                     onRecordingsChanged(recordings + newRec)
                                 }
@@ -294,7 +378,21 @@ fun AudioRecorderView(
             }
         }
 
-        // Recordings list
+        if (geminiApiKey.isBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    s.geminiKeyMissingHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // Recordings list with Gemini transcription & summaries
         if (recordings.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -315,13 +413,19 @@ fun AudioRecorderView(
             ) {
                 items(recordings, key = { it.id }) { rec ->
                     val isPlayingThis = playingId == rec.id
+                    val isTranscribingThis = transcribingId == rec.id
+                    val actions = lastActionItemsById[rec.id].orEmpty()
+
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(18.dp),
                         tonalElevation = 1.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -372,9 +476,7 @@ fun AudioRecorderView(
                                             else -> 1f
                                         }
                                         audioEngine.setSpeed(playSpeed)
-                                    }) {
-                                        Text("${playSpeed}x")
-                                    }
+                                    }) { Text("${playSpeed}x") }
                                     IconButton(onClick = {
                                         if (isPlayingThis) {
                                             audioEngine.stopPlayback()
@@ -399,7 +501,6 @@ fun AudioRecorderView(
                             }
 
                             if (rec.bookmarks.isNotEmpty()) {
-                                Spacer(Modifier.height(6.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     rec.bookmarks.forEach { bm ->
                                         Surface(
@@ -428,6 +529,124 @@ fun AudioRecorderView(
                                                 color = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                             )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Gemini AI Action Buttons
+                            if (isTranscribingThis) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(vertical = 4.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    Text(s.transcribingMeeting, style = MaterialTheme.typography.labelLarge)
+                                }
+                            } else {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Button(
+                                        onClick = { runGemini(rec, includeSummary = false) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Transcribe, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(s.transcribeGemini, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { runGemini(rec, includeSummary = true) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(s.transcribeAndSummarize, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+
+                            // Summary card
+                            if (rec.summary.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            s.summaryTitle,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(rec.summary, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+
+                            // Action items extracted by Gemini -> one-tap add to Checklist
+                            if (actions.isNotEmpty()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(s.actionItemsTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                        actions.forEach { a ->
+                                            Text("• $a", style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        TextButton(onClick = {
+                                            onAddActionItemsToChecklist(actions)
+                                            Toast.makeText(context, s.actionsAdded(actions.size), Toast.LENGTH_SHORT).show()
+                                        }) {
+                                            Icon(Icons.Rounded.Checklist, null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(s.addActionsToChecklist)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Transcript card -> one-tap insert into unified note page
+                            if (rec.transcript.isNotBlank()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(s.transcriptTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(rec.transcript, style = MaterialTheme.typography.bodyMedium)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End
+                                        ) {
+                                            TextButton(onClick = {
+                                                val block = buildString {
+                                                    if (rec.summary.isNotBlank()) {
+                                                        appendLine("## ${rec.title} — ${s.summaryTitle}")
+                                                        appendLine(rec.summary)
+                                                        appendLine()
+                                                    }
+                                                    appendLine("## ${rec.title} — ${s.transcriptTitle}")
+                                                    append(rec.transcript)
+                                                }
+                                                onInsertTranscriptToNote(block)
+                                                Toast.makeText(context, s.saved, Toast.LENGTH_SHORT).show()
+                                            }) {
+                                                Icon(Icons.Rounded.PostAdd, null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text(s.insertToNote)
+                                            }
                                         }
                                     }
                                 }

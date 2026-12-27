@@ -1,13 +1,14 @@
 package com.qalamnotes.app.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,7 +31,7 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
@@ -44,7 +45,6 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tag
-import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,10 +60,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,14 +79,20 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.qalamnotes.app.QalamNotesApp
 import com.qalamnotes.app.core.i18n.LocalStrings
 import com.qalamnotes.app.data.local.NoteEntity
 import com.qalamnotes.app.data.model.AudioAttachment
+import com.qalamnotes.app.data.model.AudioBookmark
 import com.qalamnotes.app.data.model.ChecklistItem
 import com.qalamnotes.app.data.model.DrawingStroke
 import com.qalamnotes.app.data.model.EditorTab
 import com.qalamnotes.app.data.model.ImageAttachment
+import com.qalamnotes.app.data.model.MeetingLanguageHint
 import com.qalamnotes.app.data.model.PageTemplate
 import com.qalamnotes.app.data.model.PaperColor
 import com.qalamnotes.app.data.model.TextFormatState
@@ -97,8 +106,8 @@ import com.qalamnotes.app.ui.components.MoveToFolderDialog
 import com.qalamnotes.app.ui.components.NoteInfoDialog
 import com.qalamnotes.app.ui.components.OcrResultDialog
 import com.qalamnotes.app.ui.components.PinLockDialog
-import com.qalamnotes.app.ui.components.RichTextEditorView
 import com.qalamnotes.app.ui.components.TemplateAndPaperDialog
+import com.qalamnotes.app.ui.components.UnifiedNotePageView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -124,6 +133,12 @@ fun NoteEditorScreen(
     val noteTags by app.repository.observeTagsForNote(noteId).collectAsState(initial = emptyList())
     val stylusOnly by app.prefs.stylusOnly.collectAsState()
     val screenSecurity by app.prefs.screenSecurityEnabled.collectAsState()
+    val geminiApiKey by app.prefs.geminiApiKey.collectAsState()
+    val geminiModel by app.prefs.geminiModel.collectAsState()
+    val meetingLangName by app.prefs.meetingLanguageHint.collectAsState()
+    val defaultMeetingLang = remember(meetingLangName) {
+        runCatching { MeetingLanguageHint.valueOf(meetingLangName) }.getOrDefault(MeetingLanguageHint.AUTO)
+    }
 
     var note by remember { mutableStateOf<NoteEntity?>(null) }
     var title by remember { mutableStateOf("") }
@@ -140,9 +155,21 @@ fun NoteEditorScreen(
     var pdfBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var saveIndicator by remember { mutableStateOf("") }
 
+    // Unified live meeting recording state (so user can record while typing & drawing on the same page!)
+    var isRecordingMeeting by remember { mutableStateOf(false) }
+    var isRecordingPaused by remember { mutableStateOf(false) }
+    var recordingElapsedMs by remember { mutableLongStateOf(0L) }
+    val liveBookmarks = remember { mutableStateListOf<AudioBookmark>() }
+
     var activeTab by remember(noteId, initialTabName) {
         mutableStateOf(
-            runCatching { EditorTab.valueOf(initialTabName) }.getOrDefault(EditorTab.TEXT)
+            when (initialTabName.uppercase()) {
+                "TEXT", "DRAW", "PAGE" -> EditorTab.PAGE
+                "CHECKLIST" -> EditorTab.CHECKLIST
+                "AUDIO" -> EditorTab.AUDIO
+                "PDF" -> EditorTab.PDF
+                else -> EditorTab.PAGE
+            }
         )
     }
 
@@ -157,17 +184,58 @@ fun NoteEditorScreen(
     var ocrLoading by remember { mutableStateOf(false) }
     var ocrText by remember { mutableStateOf("") }
 
-    // Apply FLAG_SECURE while a locked note is open (protects against screenshots & Recents leaks)
+    fun beginMeetingRecording() {
+        val file = app.fileManager.createAudioFile()
+        if (app.audioEngine.startRecording(file)) {
+            isRecordingMeeting = true
+            isRecordingPaused = false
+            recordingElapsedMs = 0L
+            liveBookmarks.clear()
+        }
+    }
+
+    fun finishMeetingRecording() {
+        val result = app.audioEngine.stopRecording()
+        isRecordingMeeting = false
+        isRecordingPaused = false
+        if (result != null) {
+            val (file, dur) = result
+            val newRec = AudioAttachment(
+                id = UUID.randomUUID().toString(),
+                filePath = file.absolutePath,
+                title = "${s.recordMeeting} #${audioList.size + 1}",
+                durationMs = dur,
+                bookmarks = liveBookmarks.toList(),
+                languageHint = defaultMeetingLang.name
+            )
+            audioList = audioList + newRec
+            activeTab = EditorTab.AUDIO
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) beginMeetingRecording()
+        else Toast.makeText(context, s.audioPermissionRequired, Toast.LENGTH_LONG).show()
+    }
+
+    LaunchedEffect(isRecordingMeeting, isRecordingPaused) {
+        while (isRecordingMeeting && !isRecordingPaused) {
+            recordingElapsedMs = app.audioEngine.currentElapsedMs()
+            delay(300)
+        }
+    }
+
+    // Apply FLAG_SECURE while a locked note is open
     val shouldProtectScreen = screenSecurity && (note?.isLocked == true)
-    androidx.compose.runtime.DisposableEffect(shouldProtectScreen) {
+    DisposableEffect(shouldProtectScreen) {
         val window = (context as? android.app.Activity)?.window
         if (shouldProtectScreen) {
             window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
         onDispose {
-            if (shouldProtectScreen && !app.prefs.screenSecurityEnabled.value) {
-                window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            } else if (shouldProtectScreen) {
+            if (shouldProtectScreen) {
                 window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
@@ -192,7 +260,6 @@ fun NoteEditorScreen(
         saveIndicator = s.saved
     }
 
-    // Load strokes + PDF page whenever currentPage changes
     LaunchedEffect(noteId, currentPage, note?.pdfPath) {
         pageStrokes = app.repository.loadStrokesForPage(noteId, currentPage)
         val path = note?.pdfPath
@@ -201,7 +268,6 @@ fun NoteEditorScreen(
         } else null
     }
 
-    // Auto-save helper
     fun persistCurrentState() {
         val base = note ?: return
         scope.launch {
@@ -222,7 +288,6 @@ fun NoteEditorScreen(
         }
     }
 
-    // Battery-friendly 1200ms debounce (reduces SQLite/flash writes during fast typing)
     LaunchedEffect(title, bodyText, formatState, checklist, audioList, images, pageTemplate, paperColorHex, pageCount) {
         if (note != null) {
             delay(1200)
@@ -230,11 +295,10 @@ fun NoteEditorScreen(
         }
     }
 
-    // Flush unsaved edits immediately when app goes to background
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwner, noteId) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, noteId) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
                 persistCurrentState()
             }
         }
@@ -333,6 +397,7 @@ fun NoteEditorScreen(
                 navigationIcon = {
                     if (showBackButton) {
                         IconButton(onClick = {
+                            if (isRecordingMeeting) finishMeetingRecording()
                             persistCurrentState()
                             onBack()
                         }) {
@@ -523,17 +588,20 @@ fun NoteEditorScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Mode Tab Bar (Text / Draw / Checklist / Audio / PDF)
+            // Clean 4-tab bar: Unified Page (Text + Ink together!) | Tasks | Meetings/Audio | PDF
             ScrollableTabRow(
                 selectedTabIndex = activeTab.ordinal,
                 containerColor = MaterialTheme.colorScheme.surface,
                 edgePadding = 8.dp
             ) {
                 val tabs = listOf(
-                    Triple(EditorTab.TEXT, s.tabText, Icons.Rounded.TextFields),
-                    Triple(EditorTab.DRAW, s.tabDraw, Icons.Rounded.Draw),
+                    Triple(EditorTab.PAGE, s.tabPage, Icons.Rounded.Description),
                     Triple(EditorTab.CHECKLIST, s.tabChecklist, Icons.Rounded.CheckBox),
-                    Triple(EditorTab.AUDIO, s.tabAudio, Icons.Rounded.Mic),
+                    Triple(
+                        EditorTab.AUDIO,
+                        if (audioList.isNotEmpty()) "${s.recordMeeting} (${audioList.size})" else s.recordMeeting,
+                        Icons.Rounded.Mic
+                    ),
                     Triple(EditorTab.PDF, s.tabPdf, Icons.Rounded.PictureAsPdf),
                 )
                 tabs.forEach { (tab, label, icon) ->
@@ -553,10 +621,10 @@ fun NoteEditorScreen(
                 }
             }
 
-            // Page switcher bar on Draw and PDF tabs
-            if (activeTab == EditorTab.DRAW || (activeTab == EditorTab.PDF && !note?.pdfPath.isNullOrBlank())) {
+            // Page switcher bar on Unified Page & PDF tabs
+            if (activeTab == EditorTab.PAGE || (activeTab == EditorTab.PDF && !note?.pdfPath.isNullOrBlank())) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -570,7 +638,7 @@ fun NoteEditorScreen(
                             IconButton(
                                 onClick = { if (currentPage > 0) currentPage-- },
                                 enabled = currentPage > 0,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) { Icon(Icons.Rounded.ChevronLeft, null) }
                             Text(
                                 s.pageLabel(currentPage + 1, pageCount),
@@ -580,7 +648,7 @@ fun NoteEditorScreen(
                             IconButton(
                                 onClick = { if (currentPage < pageCount - 1) currentPage++ },
                                 enabled = currentPage < pageCount - 1,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) { Icon(Icons.Rounded.ChevronRight, null) }
                         }
                         if (note?.pdfPath.isNullOrBlank()) {
@@ -589,26 +657,63 @@ fun NoteEditorScreen(
                                     pageCount++
                                     currentPage = pageCount - 1
                                 },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) { Icon(Icons.Rounded.Add, s.addPage) }
                         } else {
                             IconButton(
                                 onClick = { exportAndSharePdf() },
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(30.dp)
                             ) { Icon(Icons.Rounded.Share, s.sharePdf) }
                         }
                     }
                 }
             }
 
-            // Active editor body
             Box(modifier = Modifier.weight(1f)) {
                 when (activeTab) {
-                    EditorTab.TEXT -> RichTextEditorView(
+                    EditorTab.PAGE -> UnifiedNotePageView(
                         bodyText = bodyText,
                         formatState = formatState,
-                        paperColorHex = paperColorHex,
                         images = images,
+                        strokes = pageStrokes,
+                        template = pageTemplate,
+                        paperColorHex = paperColorHex,
+                        stylusOnly = stylusOnly,
+                        backgroundBitmap = pdfBitmap,
+                        isRecordingMeeting = isRecordingMeeting,
+                        isRecordingPaused = isRecordingPaused,
+                        recordingElapsedMs = recordingElapsedMs,
+                        onStartOrToggleMeetingRecord = {
+                            if (isRecordingMeeting) {
+                                finishMeetingRecording()
+                            } else {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) beginMeetingRecording()
+                                else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        onPauseResumeMeeting = {
+                            if (isRecordingPaused) {
+                                app.audioEngine.resumeRecording()
+                                isRecordingPaused = false
+                            } else {
+                                app.audioEngine.pauseRecording()
+                                isRecordingPaused = true
+                            }
+                        },
+                        onBookmarkMeeting = {
+                            liveBookmarks.add(
+                                AudioBookmark(
+                                    id = UUID.randomUUID().toString(),
+                                    timestampMs = recordingElapsedMs,
+                                    label = "${s.addBookmark} ${liveBookmarks.size + 1}"
+                                )
+                            )
+                        },
+                        onStopMeeting = { finishMeetingRecording() },
                         onBodyChange = { bodyText = it },
                         onFormatChange = { formatState = it },
                         onPickImage = { imagePicker.launch("image/*") },
@@ -618,28 +723,18 @@ fun NoteEditorScreen(
                             ocrLoading = true
                             ocrText = ""
                             scope.launch {
-                                val res = OcrEngine.recognizeImageFile(File(img.filePath))
-                                ocrText = res
+                                ocrText = OcrEngine.recognizeImageFile(File(img.filePath))
                                 ocrLoading = false
                             }
                         },
-                        onQuickVoice = { activeTab = EditorTab.AUDIO },
-                        onQuickChecklist = { activeTab = EditorTab.CHECKLIST }
-                    )
-
-                    EditorTab.DRAW -> DrawingCanvasView(
-                        strokes = pageStrokes,
-                        template = pageTemplate,
-                        paperColorHex = paperColorHex,
-                        stylusOnly = stylusOnly,
-                        backgroundBitmap = null,
+                        onQuickChecklist = { activeTab = EditorTab.CHECKLIST },
                         onStrokesChanged = { updated ->
                             pageStrokes = updated
                             scope.launch {
                                 app.repository.replaceStrokesForPage(noteId, currentPage, updated)
                             }
                         },
-                        onOcrRequest = { subset -> runOcrOnStrokes(subset) }
+                        onOcrStrokesRequest = { subset -> runOcrOnStrokes(subset) }
                     )
 
                     EditorTab.CHECKLIST -> ChecklistView(
@@ -651,7 +746,21 @@ fun NoteEditorScreen(
                         recordings = audioList,
                         audioEngine = app.audioEngine,
                         fileManager = app.fileManager,
-                        onRecordingsChanged = { audioList = it }
+                        geminiClient = app.geminiClient,
+                        geminiApiKey = geminiApiKey,
+                        geminiModel = geminiModel,
+                        defaultLanguageHint = defaultMeetingLang,
+                        onRecordingsChanged = { audioList = it },
+                        onInsertTranscriptToNote = { block ->
+                            bodyText = if (bodyText.isBlank()) block else "$bodyText\n\n$block"
+                            activeTab = EditorTab.PAGE
+                        },
+                        onAddActionItemsToChecklist = { newItems ->
+                            val appended = newItems.map { txt ->
+                                ChecklistItem(id = UUID.randomUUID().toString(), text = txt)
+                            }
+                            checklist = checklist + appended
+                        }
                     )
 
                     EditorTab.PDF -> {
@@ -755,7 +864,7 @@ fun NoteEditorScreen(
             isLoading = ocrLoading,
             onInsert = { extracted ->
                 bodyText = if (bodyText.isBlank()) extracted else "$bodyText\n\n$extracted"
-                activeTab = EditorTab.TEXT
+                activeTab = EditorTab.PAGE
                 showOcrDialog = false
             },
             onCopy = { extracted ->

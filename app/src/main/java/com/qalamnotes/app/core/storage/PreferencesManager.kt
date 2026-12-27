@@ -94,6 +94,19 @@ class PreferencesManager(context: Context) {
     private val _screenSecurityEnabled = MutableStateFlow(prefs.getBoolean(KEY_SCREEN_SECURITY, true))
     val screenSecurityEnabled: StateFlow<Boolean> = _screenSecurityEnabled.asStateFlow()
 
+    private val _geminiApiKey = MutableStateFlow(prefs.getString(KEY_GEMINI_API_KEY, "").orEmpty())
+    val geminiApiKey: StateFlow<String> = _geminiApiKey.asStateFlow()
+
+    private val _geminiModel = MutableStateFlow(
+        prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL) ?: DEFAULT_GEMINI_MODEL
+    )
+    val geminiModel: StateFlow<String> = _geminiModel.asStateFlow()
+
+    private val _meetingLanguageHint = MutableStateFlow(
+        prefs.getString(KEY_MEETING_LANG, "AUTO") ?: "AUTO"
+    )
+    val meetingLanguageHint: StateFlow<String> = _meetingLanguageHint.asStateFlow()
+
     var hasSeeded: Boolean
         get() = prefs.getBoolean(KEY_SEEDED, false)
         set(value) = prefs.edit().putBoolean(KEY_SEEDED, value).apply()
@@ -146,6 +159,22 @@ class PreferencesManager(context: Context) {
     fun setScreenSecurityEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SCREEN_SECURITY, enabled).apply()
         _screenSecurityEnabled.value = enabled
+    }
+
+    fun setGeminiApiKey(key: String) {
+        val trimmed = key.trim()
+        prefs.edit().putString(KEY_GEMINI_API_KEY, trimmed).apply()
+        _geminiApiKey.value = trimmed
+    }
+
+    fun setGeminiModel(model: String) {
+        prefs.edit().putString(KEY_GEMINI_MODEL, model).apply()
+        _geminiModel.value = model
+    }
+
+    fun setMeetingLanguageHint(hint: String) {
+        prefs.edit().putString(KEY_MEETING_LANG, hint).apply()
+        _meetingLanguageHint.value = hint
     }
 
     fun setDriveStorageMode(mode: DriveStorageMode) {
@@ -215,6 +244,7 @@ class PreferencesManager(context: Context) {
     fun setPinLockoutUntilMs(ts: Long) = prefs.edit().putLong(KEY_PIN_LOCKOUT_UNTIL, ts).apply()
 
     companion object {
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_LANG = "language"
         private const val KEY_THEME = "theme_mode"
@@ -226,6 +256,9 @@ class PreferencesManager(context: Context) {
         private const val KEY_CHARGING_ONLY_SYNC = "charging_only_sync"
         private const val KEY_AUTO_LOCK_BG = "auto_lock_bg"
         private const val KEY_SCREEN_SECURITY = "screen_security"
+        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_MEETING_LANG = "meeting_lang_hint"
         private const val KEY_DRIVE_MODE = "drive_storage_mode"
         private const val KEY_CONFLICT = "conflict_strategy"
         private const val KEY_LAST_SYNC = "last_sync_ts"
