@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="database" path="." />
+        <include domain="file" path="media/" />
+        <include domain="file" path="pdfs/" />
+        <exclude domain="sharedpref" path="qalam_notes_prefs.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="database" path="." />
+        <include domain="file" path="media/" />
+        <include domain="file" path="pdfs/" />
+        <exclude domain="sharedpref" path="qalam_notes_prefs.xml" />
+    </device-transfer>
+</data-extraction-rules>

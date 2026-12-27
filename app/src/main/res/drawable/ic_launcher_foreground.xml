@@ -1,0 +1,31 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Clean note sheet -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M31,26 h34 l12,12 v42 a4,4 0 0,1 -4,4 H31 a4,4 0 0,1 -4,-4 V30 a4,4 0 0,1 4,-4 z" />
+    <!-- Folded corner -->
+    <path
+        android:fillColor="#FFDBEAFE"
+        android:pathData="M65,26 v12 h12 z" />
+    <!-- Subtle ruled lines -->
+    <path
+        android:fillColor="#FFCBD5E1"
+        android:pathData="M35,47 h26 v2.5 h-26 z" />
+    <path
+        android:fillColor="#FFCBD5E1"
+        android:pathData="M35,55 h32 v2.5 h-32 z" />
+    <path
+        android:fillColor="#FFCBD5E1"
+        android:pathData="M35,63 h20 v2.5 h-20 z" />
+    <!-- Expressive pen nib stroke -->
+    <path
+        android:fillColor="#FF0F172A"
+        android:pathData="M58,72 L78,52 L83,57 L63,77 L55,79 Z" />
+    <path
+        android:fillColor="#FFF59E0B"
+        android:pathData="M55,79 L58,72 L63,77 Z" />
+</vector>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="database" path="." />
+    <include domain="file" path="media/" />
+    <include domain="file" path="pdfs/" />
+    <!-- Exclude PIN hashes and device security preferences from cloud auto-backup -->
+    <exclude domain="sharedpref" path="qalam_notes_prefs.xml" />
+</full-backup-content>
