@@ -7,9 +7,14 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.MotionEvent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +46,8 @@ import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.Redo
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -62,12 +69,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.qalamnotes.app.core.i18n.LocalStrings
 import com.qalamnotes.app.core.theme.InkPalette
@@ -126,6 +141,27 @@ fun DrawingCanvasView(
     var showClearConfirm by remember { mutableStateOf(false) }
     var renderTick by remember { mutableIntStateOf(0) }
     var cacheRevision by remember { mutableIntStateOf(0) }
+
+    // Pinch-to-zoom state for PDF / PPTX annotation pages (100%..400%)
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun clampZoomAndPan(newZoom: Float, newPan: Offset) {
+        val z = newZoom.coerceIn(1f, 4f)
+        if (z <= 1.01f) {
+            zoomScale = 1f
+            panOffset = Offset.Zero
+        } else {
+            val maxX = (viewportSize.width * (z - 1f)) / 2f
+            val maxY = (viewportSize.height * (z - 1f)) / 2f
+            zoomScale = z
+            panOffset = Offset(
+                x = newPan.x.coerceIn(-maxX, maxX),
+                y = newPan.y.coerceIn(-maxY, maxY)
+            )
+        }
+    }
 
     val layerCache = remember { InkLayerCache() }
     DisposableEffect(Unit) {
@@ -205,12 +241,50 @@ fun DrawingCanvasView(
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 6.dp)
                 .clip(RoundedCornerShape(18.dp))
+                .clipToBounds()
                 .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), RoundedCornerShape(18.dp))
+                .onSizeChanged { viewportSize = it }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.count { it.pressed } >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (zoomChange != 1f || panChange != Offset.Zero) {
+                                    clampZoomAndPan(zoomScale * zoomChange, panOffset + panChange)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
         ) {
             androidx.compose.foundation.Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = zoomScale
+                        scaleY = zoomScale
+                        translationX = panOffset.x
+                        translationY = panOffset.y
+                        transformOrigin = TransformOrigin.Center
+                    }
                     .pointerInteropFilter { event ->
+                        // Let 2-finger pinch-to-zoom pass cleanly without leaving stray dots
+                        if (event.pointerCount >= 2 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                            if (activePoints.isNotEmpty()) {
+                                activePoints = emptyList()
+                                renderTick++
+                            }
+                            if (lassoPolygon.isNotEmpty()) {
+                                lassoPolygon = emptyList()
+                                renderTick++
+                            }
+                            return@pointerInteropFilter false
+                        }
+
                         val toolType = event.getToolType(0)
                         val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS
                         val isStylusEraser = toolType == MotionEvent.TOOL_TYPE_ERASER
@@ -473,6 +547,47 @@ fun DrawingCanvasView(
                                 pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
                             }
                             native.drawRoundRect(bounds, 16f, 16f, boxPaint)
+                        }
+                    }
+                }
+            }
+
+            // Floating zoom pill (shown when zoomed in, tap % to reset to 100%)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = zoomScale > 1.01f,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(20.dp),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        IconButton(
+                            onClick = { clampZoomAndPan(zoomScale - 0.5f, panOffset) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.ZoomOut, "Zoom out", tint = MaterialTheme.colorScheme.inverseOnSurface, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = "${(zoomScale * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier
+                                .clickable { clampZoomAndPan(1f, Offset.Zero) }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                        IconButton(
+                            onClick = { clampZoomAndPan(zoomScale + 0.5f, panOffset) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.ZoomIn, "Zoom in", tint = MaterialTheme.colorScheme.inverseOnSurface, modifier = Modifier.size(16.dp))
                         }
                     }
                 }

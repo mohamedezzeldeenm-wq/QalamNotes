@@ -1,5 +1,6 @@
-/* QalamNotes Desktop / MacBook Companion App (v1.3.0)
- * Continuous vertically stacked pages + unified text & stylus ink + Gemini meetings + Google Drive sync.
+/* QalamNotes Desktop / MacBook / Windows Companion App (v1.5.0)
+ * Pinch-to-zoom + stacked pages + unified text & stylus ink + Gemini meetings (IndexedDB audio)
+ * + .qnote / Word .docx / PDF / Plain Text export + .pptx import + Live Collab + Google Drive sync.
  * 100% compatible with Android QalamNotes JSON schema & Google Drive QalamNotes_Sync folder.
  */
 (() => {
@@ -32,13 +33,16 @@
       {
         id: uid(),
         title: "أهلاً بك في قلم نوتس للكمبيوتر والماك ✍️",
-        bodyText: "هذه النسخة تعمل على MacBook و Windows و Linux وتستخدم نفس صيغة بيانات تطبيق أندرويد (Google Drive QalamNotes_Sync).\n\n• صفحات متتابعة رأسياً تحت بعضها: اسحب لفوق أو اكتب لآخر الصفحة وتظهر الصفحة التالية أوتوماتيك!\n• اكتب نصاً وبالقلم على نفس الصفحة الواحدة (⌨ نص / ✒ قلم)\n• سجّل اجتماعاتك وحوّلها لنص وملخص ومهام عبر Google Gemini (عربي وإنجليزي)\n• اربط Google Drive لمزامنة ملاحظاتك تلقائياً بين الموبايل والتابلت والماك بوك!",
+        bodyText: "هذه النسخة تعمل على MacBook و Windows و Linux وتستخدم نفس صيغة بيانات تطبيق أندرويد (Google Drive QalamNotes_Sync).\n\n• صفحات متتابعة رأسياً تحت بعضها: اسحب لفوق أو اكتب لآخر الصفحة وتظهر الصفحة التالية أوتوماتيك!\n• زووم بإصبعين (أو Trackpad pinch / Ctrl + Scroll) داخل النوت نفسها تماماً مثل Samsung Notes!\n• اكتب نصاً وبالقلم على نفس الصفحة الواحدة (⌨ نص / ✒ قلم)\n• صدّر مشاركاتك بصيغة .qnote أو Word (.docx) أو PDF أو نص عادي، واستورد PowerPoint (.pptx)\n• سجّل اجتماعاتك وحوّلها لنص وملخص ومهام عبر Google Gemini (عربي وإنجليزي)\n• شارك الملاحظة لايف مع أصدقائك عبر إيميل Google Drive!",
         checklist: [
-          { id: uid(), text: "إضافة مفتاح Google Gemini API من الإعدادات", isChecked: false, indentLevel: 0 },
-          { id: uid(), text: "تجربة الكتابة والسحب لتظهر الصفحة التالية تلقائياً", isChecked: false, indentLevel: 0 }
+          { id: uid(), text: "إضافة واختبار مفتاح Google Gemini API من أيقونة ✦ Gemini", isChecked: false, indentLevel: 0 },
+          { id: uid(), text: "تجربة الزووم والسحب لتظهر الصفحة التالية تلقائياً", isChecked: false, indentLevel: 0 }
         ],
         folderId: "f-work",
         tagNames: ["دليل"],
+        collaborators: [],
+        isSharedLive: false,
+        lastEditedBy: "",
         isPinned: true, isFavorite: true, isLocked: false, isArchived: false, isDeleted: false,
         pageTemplate: "LINED", paperColorHex: "#FCF7EE", pageCount: 2, ocrText: "",
         audioAttachments: [], imageAttachments: [], strokes: [],
@@ -63,7 +67,58 @@
   let recordingStartMs = 0;
   let recordingTimer = null;
   let sessionAudioBlobs = {};
+  let audioUrlCache = {};
   let autoAppendGuardCount = 0;
+  let livePollTimer = null;
+  let noteZoom = 1;
+
+  // --- IndexedDB persistent audio storage so recordings survive reloads on Windows & MacBook ---
+  const openAudioDb = () => new Promise((resolve, reject) => {
+    const req = indexedDB.open("qalamnotes_audio_v1", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("blobs");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  const saveAudioBlob = async (id, blob) => {
+    sessionAudioBlobs[id] = blob;
+    try {
+      const db = await openAudioDb();
+      const tx = db.transaction("blobs", "readwrite");
+      tx.objectStore("blobs").put(blob, id);
+    } catch {}
+  };
+  const loadAudioBlob = async (id) => {
+    if (sessionAudioBlobs[id]) return sessionAudioBlobs[id];
+    try {
+      const db = await openAudioDb();
+      return await new Promise((resolve) => {
+        const tx = db.transaction("blobs", "readonly");
+        const r = tx.objectStore("blobs").get(id);
+        r.onsuccess = () => {
+          if (r.result) sessionAudioBlobs[id] = r.result;
+          resolve(r.result || null);
+        };
+        r.onerror = () => resolve(null);
+      });
+    } catch { return null; }
+  };
+  const normalizeAudioMime = (mimeOrName) => {
+    const clean = String(mimeOrName || "").split(";")[0].trim().toLowerCase();
+    if (clean.startsWith("audio/")) {
+      if (clean === "audio/x-m4a" || clean === "audio/mp4a-latm") return "audio/m4a";
+      if (clean === "audio/x-wav") return "audio/wav";
+      if (clean === "audio/x-aac") return "audio/aac";
+      if (clean === "audio/mpeg") return "audio/mp3";
+      return clean;
+    }
+    if (clean.endsWith(".m4a")) return "audio/m4a";
+    if (clean.endsWith(".mp3")) return "audio/mp3";
+    if (clean.endsWith(".wav")) return "audio/wav";
+    if (clean.endsWith(".ogg")) return "audio/ogg";
+    if (clean.endsWith(".aac")) return "audio/aac";
+    if (clean.endsWith(".webm")) return "audio/webm";
+    return "audio/webm";
+  };
 
   const $ = (id) => document.getElementById(id);
 
@@ -97,6 +152,73 @@
     $("recordMeetingBtn").textContent = mediaRecorder ? (ar ? "⏹ إيقاف" : "⏹ Stop") : (ar ? "🎙 تسجيل اجتماع" : "🎙 Record");
     $("syncBtn").textContent = ar ? "☁️ مزامنة" : "☁️ Sync";
     $("settingsTitle").textContent = ar ? "الإعدادات والمزامنة" : "Settings & Sync";
+    if ($("liveShareBtn")) $("liveShareBtn").textContent = ar ? "👥 لايف" : "👥 Live";
+    if ($("shareExportBtn")) $("shareExportBtn").textContent = ar ? "↗ تصدير" : "↗ Export";
+    if ($("geminiBannerBtn")) {
+      const ready = Boolean((prefs.geminiApiKey || "").trim());
+      $("geminiBannerBtn").textContent = ready
+        ? (ar ? `✦ Gemini جاهز (${prefs.geminiModel || "gemini-2.5-flash"}) — اضغط للتعديل أو الاختبار` : `✦ Gemini ready (${prefs.geminiModel || "gemini-2.5-flash"}) — click to edit or test`)
+        : (ar ? "✦ اضغط هنا لإضافة أو اختبار مفتاح Google Gemini API لتفريغ الاجتماعات" : "✦ Click here to add or test your Google Gemini API key for transcription");
+      $("geminiBannerBtn").style.color = ready ? "#059669" : "#4285F4";
+    }
+    const n = activeNote();
+    if ($("liveStatusPill")) {
+      const isLive = n && (n.isSharedLive || (n.collaborators || []).length > 0);
+      $("liveStatusPill").textContent = isLive ? (ar ? "● لايف" : "● Live") : "";
+    }
+    if ($("zoomResetBtn")) $("zoomResetBtn").textContent = `${Math.round(noteZoom * 100)}%`;
+  };
+
+  const setNoteZoom = (z) => {
+    noteZoom = Math.max(0.5, Math.min(3.5, Math.round(z * 20) / 20));
+    const stack = $("pagesStack");
+    if (stack) {
+      stack.style.transform = noteZoom === 1 ? "none" : `scale(${noteZoom})`;
+      stack.style.transformOrigin = "top center";
+      // Keep bottom scrollable room when zoomed in
+      const extraH = noteZoom > 1 ? Math.round(stack.scrollHeight * (noteZoom - 1) * 0.45) : 0;
+      stack.style.marginBottom = extraH > 0 ? `${extraH}px` : "0px";
+    }
+    if ($("zoomResetBtn")) $("zoomResetBtn").textContent = `${Math.round(noteZoom * 100)}%`;
+  };
+
+  const initPinchAndZoom = () => {
+    const stage = $("unifiedStage");
+    if (!stage) return;
+    // MacBook trackpad pinch & Windows Ctrl+Scroll wheel zoom
+    stage.addEventListener("wheel", (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const delta = e.deltaY < 0 ? 0.12 : -0.12;
+        setNoteZoom(noteZoom + delta);
+      }
+    }, { passive: false });
+
+    // Touch screen 2-finger pinch-to-zoom (Samsung Notes-style!)
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
+    stage.addEventListener("touchstart", (e) => {
+      if (e.touches.length === 2) {
+        pinchStartDist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+        pinchStartZoom = noteZoom;
+      }
+    }, { passive: true });
+    stage.addEventListener("touchmove", (e) => {
+      if (e.touches.length === 2 && pinchStartDist > 0) {
+        e.preventDefault();
+        const dist = Math.hypot(
+          e.touches[0].clientX - e.touches[1].clientX,
+          e.touches[0].clientY - e.touches[1].clientY
+        );
+        setNoteZoom(pinchStartZoom * (dist / pinchStartDist));
+      }
+    }, { passive: false });
+    stage.addEventListener("touchend", (e) => {
+      if (e.touches.length < 2) pinchStartDist = 0;
+    }, { passive: true });
   };
 
   const activeNote = () => state.notes.find((n) => n.id === activeNoteId) || null;
@@ -470,10 +592,18 @@
     let pts = [];
     const getPt = (e) => {
       const rect = canvas.getBoundingClientRect();
-      return { x: e.clientX - rect.left, y: e.clientY - rect.top, pressure: e.pressure || 0.5, tilt: 0, t: Date.now() };
+      const scale = noteZoom || 1;
+      return {
+        x: (e.clientX - rect.left) / scale,
+        y: (e.clientY - rect.top) / scale,
+        pressure: e.pressure || 0.5,
+        tilt: 0,
+        t: Date.now()
+      };
     };
     canvas.addEventListener("pointerdown", (e) => {
       if (inputMode !== "PEN" && e.pointerType !== "pen") return;
+      if (!e.isPrimary) { drawing = false; pts = []; return; }
       const n = activeNote();
       if (!n) return;
       drawing = true;
@@ -618,7 +748,7 @@
         const n = activeNote();
         if (n && blob.size > 0) {
           const id = uid();
-          sessionAudioBlobs[id] = blob;
+          saveAudioBlob(id, blob);
           n.audioAttachments = n.audioAttachments || [];
           n.audioAttachments.push({
             id,
@@ -660,9 +790,13 @@
       openSettings();
       return;
     }
-    const blob = sessionAudioBlobs[rec.id];
-    if (!blob) { toast(ar ? "التسجيل الصوتي متاح للتفريغ أثناء الجلسة الحالية." : "Audio blob available during current session."); return; }
-    toast(ar ? "جارٍ تحويل الاجتماع لنص عبر Google Gemini..." : "Transcribing meeting with Google Gemini...");
+    const blob = await loadAudioBlob(rec.id);
+    if (!blob) {
+      toast(ar ? "ملف الصوت غير موجود — استورده مرة أخرى أو سجّل اجتماعاً جديداً." : "Audio blob missing — import or record again.");
+      return;
+    }
+    const mimeType = normalizeAudioMime(blob.type || rec.filePath);
+    toast(ar ? `جارٍ تفريغ الاجتماع (${mimeType}) عبر Google Gemini...` : `Transcribing (${mimeType}) with Gemini...`);
     const langHint = $("meetingLangSelect").value || "AUTO";
     const langLine = langHint === "ARABIC"
       ? "The audio is primarily in Arabic (Egyptian or MSA, possibly mixed with English terms). Transcribe accurately in Arabic."
@@ -675,18 +809,35 @@
 
     try {
       const b64 = await blobToBase64(blob);
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${prefs.geminiModel}:generateContent`;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: blob.type || "audio/webm", data: b64 } }] }],
-          generationConfig: Object.assign({ temperature: 0.15 }, includeSummary ? { responseMimeType: "application/json" } : {})
-        })
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json?.error?.message || `HTTP ${res.status}`);
-      const rawText = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("\n").trim() || "";
+      const models = Array.from(new Set([prefs.geminiModel || "gemini-2.5-flash", "gemini-2.5-flash", "gemini-2.0-flash"]));
+      let rawText = "";
+      let lastErr = "Gemini request failed";
+      let usedModel = models[0];
+      let succeeded = false;
+
+      for (const model of models) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: b64 } }] }],
+            generationConfig: Object.assign({ temperature: 0.15 }, includeSummary ? { responseMimeType: "application/json" } : {})
+          })
+        });
+        const json = await res.json();
+        if (res.ok) {
+          rawText = json?.candidates?.[0]?.content?.parts?.map((p) => p.text || "").join("\n").trim() || "";
+          usedModel = model;
+          succeeded = true;
+          break;
+        }
+        lastErr = json?.error?.message || `HTTP ${res.status}`;
+        if (res.status !== 404) break;
+      }
+      if (!succeeded) throw new Error(lastErr);
+      if (!rawText) throw new Error(ar ? "لم يُرجع Gemini نصاً واضحاً من التسجيل" : "Gemini returned empty transcript");
+
       const n = activeNote();
       if (includeSummary) {
         const cleaned = rawText.replace(/^```json/, "").replace(/^```/, "").replace(/```$/, "").trim();
@@ -701,34 +852,41 @@
         rec.transcript = rawText;
       }
       markDirty(n); renderRecordings(); renderChecklist();
-      toast(ar ? "تم التفريغ بنجاح عبر Gemini ✓" : "Transcribed with Gemini ✓");
+      toast(ar ? `تم التفريغ بنجاح (${usedModel}) ✓` : `Transcribed with ${usedModel} ✓`);
     } catch (e) {
       toast((ar ? "خطأ Gemini: " : "Gemini error: ") + e.message);
     }
   };
 
-  const renderRecordings = () => {
+  const renderRecordings = async () => {
     const ar = prefs.lang === "ar";
     const box = $("recordingsList");
     const n = activeNote();
     const list = n?.audioAttachments || [];
     if (!list.length) {
-      box.innerHTML = `<div class="card" style="text-align:center;color:var(--muted);">${ar ? "لا توجد تسجيلات اجتماعات بعد — اضغط 'بدء التسجيل'" : "No recordings yet — click Start Recording"}</div>`;
+      box.innerHTML = `<div class="card" style="text-align:center;color:var(--muted);">${ar ? "لا توجد تسجيلات اجتماعات بعد — اضغط 'بدء التسجيل' أو 'استيراد صوت'" : "No recordings yet — click Start Recording or Import Audio"}</div>`;
       return;
     }
+    // Warm audio URLs from IndexedDB so players survive page reloads
+    await Promise.all(list.map(async (rec) => {
+      if (!audioUrlCache[rec.id]) {
+        const blob = await loadAudioBlob(rec.id);
+        if (blob) audioUrlCache[rec.id] = URL.createObjectURL(blob);
+      }
+    }));
     box.innerHTML = list.map((rec) => {
       const mm = String(Math.floor((rec.durationMs || 0) / 60000)).padStart(2, "0");
       const ss = String(Math.floor(((rec.durationMs || 0) % 60000) / 1000)).padStart(2, "0");
-      const audioUrl = sessionAudioBlobs[rec.id] ? URL.createObjectURL(sessionAudioBlobs[rec.id]) : null;
+      const audioUrl = audioUrlCache[rec.id] || null;
       return `
         <div class="card" style="display:flex;flex-direction:column;gap:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <strong>🎙 ${escapeHtml(rec.title)} <small style="color:var(--muted);">(${mm}:${ss})</small></strong>
             <button class="btn danger" data-rdel="${rec.id}">🗑</button>
           </div>
-          ${audioUrl ? `<audio controls src="${audioUrl}" style="width:100%;height:34px;"></audio>` : ""}
+          ${audioUrl ? `<audio controls src="${audioUrl}" style="width:100%;height:34px;"></audio>` : `<small style="color:var(--muted);">${ar ? "أعد استيراد الملف الصوتي لتشغيله أو تفريغه" : "Re-import audio file to play or transcribe"}</small>`}
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn primary" data-tr="${rec.id}">${ar ? "تفريغ لنص (Gemini)" : "Transcribe (Gemini)"}</button>
+            <button class="btn primary" data-tr="${rec.id}">${ar ? "✦ تفريغ لنص (Gemini)" : "✦ Transcribe (Gemini)"}</button>
             <button class="btn" data-sum="${rec.id}">${ar ? "✨ تفريغ + ملخص + مهام" : "✨ Transcribe + Summary"}</button>
             ${rec.transcript ? `<button class="btn" data-ins="${rec.id}">${ar ? "➕ إدراج في الصفحة" : "➕ Insert into page"}</button>` : ""}
           </div>
@@ -829,14 +987,34 @@
       await uploadJsonMultipart(folderId, FOLDERS_FILE, state.folders, byName[FOLDERS_FILE]?.id);
 
       let pulled = 0, pushed = 0;
-      for (const fm of remote.filter((f) => f.name.startsWith("note_") && f.name.endsWith(".json"))) {
+      const pullFile = async (fm) => {
         const bundle = await (await driveReq(`https://www.googleapis.com/drive/v3/files/${fm.id}?alt=media`)).json();
         const local = state.notes.find((x) => x.id === bundle.id);
-        if (!local || bundle.updatedAt > local.updatedAt) {
+        if (!local) {
+          state.notes.push(Object.assign({}, bundle, { driveFileId: fm.id, isDirty: false }));
+          pulled++;
+        } else if (bundle.isSharedLive || local.isSharedLive) {
+          const merged = mergeNoteBundles(local, bundle);
+          merged.driveFileId = fm.id;
+          merged.isDirty = merged.updatedAt > bundle.updatedAt;
+          state.notes = state.notes.map((x) => (x.id === bundle.id ? merged : x));
+          pulled++;
+        } else if (bundle.updatedAt > local.updatedAt) {
           state.notes = state.notes.filter((x) => x.id !== bundle.id).concat(Object.assign({}, bundle, { driveFileId: fm.id, isDirty: false }));
           pulled++;
         }
+      };
+
+      for (const fm of remote.filter((f) => f.name.startsWith("note_") && f.name.endsWith(".json"))) {
+        await pullFile(fm);
       }
+      // Pull notes shared with me for live collaboration
+      try {
+        const sq = encodeURIComponent("sharedWithMe = true and name contains 'note_' and name contains '.json' and trashed = false");
+        const sharedList = (await (await driveReq(`https://www.googleapis.com/drive/v3/files?q=${sq}&pageSize=100&fields=files(id,name)`)).json()).files || [];
+        for (const sfm of sharedList) await pullFile(sfm);
+      } catch {}
+
       for (const n of state.notes.filter((x) => x.isDirty)) {
         const fileName = `note_${n.id}.json`;
         const id = await uploadJsonMultipart(folderId, fileName, n, n.driveFileId || byName[fileName]?.id);
@@ -847,6 +1025,261 @@
     } catch (e) { toast("Sync error: " + e.message); }
   };
 
+  // --- Live collaboration CRDT-style union merge (matches Android LiveCollabEngine) ---
+  const mergeNoteBundles = (local, remote) => {
+    const pickText = (remote.updatedAt || 0) >= (local.updatedAt || 0);
+    const strokeMap = new Map();
+    (local.strokes || []).forEach((s) => strokeMap.set(s.id, s));
+    (remote.strokes || []).forEach((s) => strokeMap.set(s.id, s));
+    const checkMap = new Map();
+    (local.checklist || []).forEach((c) => checkMap.set(c.id, c));
+    (remote.checklist || []).forEach((c) => {
+      const prev = checkMap.get(c.id);
+      if (!prev || pickText) checkMap.set(c.id, c);
+    });
+    const tags = Array.from(new Set([...(local.tagNames || []), ...(remote.tagNames || [])]));
+    const collabs = Array.from(new Set([...(local.collaborators || []), ...(remote.collaborators || [])]));
+    const strokes = Array.from(strokeMap.values());
+    const maxPage = strokes.reduce((m, s) => Math.max(m, s.pageIndex || 0), 0) + 1;
+    return Object.assign({}, local, {
+      title: pickText ? (remote.title || local.title) : local.title,
+      bodyText: pickText ? (remote.bodyText ?? local.bodyText) : local.bodyText,
+      checklist: Array.from(checkMap.values()),
+      strokes,
+      tagNames: tags,
+      collaborators: collabs,
+      isSharedLive: true,
+      pageCount: Math.max(local.pageCount || 1, remote.pageCount || 1, maxPage),
+      updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0)
+    });
+  };
+
+  const ensureLivePolling = () => {
+    if (livePollTimer) { clearInterval(livePollTimer); livePollTimer = null; }
+    livePollTimer = setInterval(async () => {
+      const n = activeNote();
+      if (!n || !n.isSharedLive || !n.driveFileId || !driveAccessToken) return;
+      try {
+        const remote = await (await driveReq(`https://www.googleapis.com/drive/v3/files/${n.driveFileId}?alt=media`)).json();
+        const merged = mergeNoteBundles(n, remote);
+        const changed = (merged.strokes || []).length !== (n.strokes || []).length ||
+          merged.bodyText !== n.bodyText || merged.title !== n.title ||
+          (merged.checklist || []).length !== (n.checklist || []).length;
+        if (changed) {
+          state.notes = state.notes.map((x) => (x.id === n.id ? merged : x));
+          saveState();
+          renderEditor();
+          if ($("liveStatusPill")) $("liveStatusPill").textContent = prefs.lang === "ar" ? "● لايف (مُحدَّث)" : "● Live (synced)";
+        }
+        if (n.isDirty) {
+          const folderId = await ensureDriveFolder();
+          await uploadJsonMultipart(folderId, `note_${n.id}.json`, merged, n.driveFileId);
+          merged.isDirty = false;
+          saveState();
+        }
+      } catch {}
+    }, 5000);
+  };
+
+  const renderCollabChips = () => {
+    const n = activeNote();
+    const box = $("collabList");
+    if (!box || !n) return;
+    const list = n.collaborators || [];
+    box.innerHTML = list.map((email) => `
+      <span class="collab-chip">${escapeHtml(email)} <button type="button" data-rm-collab="${escapeHtml(email)}">×</button></span>
+    `).join("");
+    box.querySelectorAll("[data-rm-collab]").forEach((btn) => {
+      btn.onclick = () => {
+        n.collaborators = (n.collaborators || []).filter((e) => e !== btn.dataset.rmCollab);
+        n.isSharedLive = n.collaborators.length > 0;
+        markDirty(n);
+        renderCollabChips();
+        applyThemeAndLang();
+      };
+    });
+  };
+
+  const inviteCollaborator = async () => {
+    const ar = prefs.lang === "ar";
+    const n = activeNote();
+    const email = ($("collabEmailInput").value || "").trim().toLowerCase();
+    if (!n || !email || !email.includes("@")) {
+      toast(ar ? "أدخل بريد Google صحيح" : "Enter a valid Google email");
+      return;
+    }
+    n.collaborators = Array.from(new Set([...(n.collaborators || []), email]));
+    n.isSharedLive = true;
+    markDirty(n);
+    $("collabEmailInput").value = "";
+    renderCollabChips();
+    applyThemeAndLang();
+    if (!driveAccessToken) {
+      toast(ar ? "اربط Google Drive لتفعيل المشاركة اللايف" : "Connect Google Drive to send live invite");
+      connectDrive();
+      return;
+    }
+    try {
+      const folderId = await ensureDriveFolder();
+      if (!n.driveFileId) {
+        n.driveFileId = await uploadJsonMultipart(folderId, `note_${n.id}.json`, n, null);
+        n.isDirty = false;
+      }
+      await driveReq(`https://www.googleapis.com/drive/v3/files/${n.driveFileId}/permissions?sendNotificationEmail=true`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "user", role: "writer", emailAddress: email })
+      });
+      saveState();
+      toast(ar ? `تمت دعوة ${email} للمشاركة لايف ✓` : `Invited ${email} for live editing ✓`);
+    } catch (err) {
+      toast((ar ? "تعذرت الدعوة: " : "Invite error: ") + err.message);
+    }
+  };
+
+  // --- Multi-format Export (.qnote, Word, PDF print, Plain Text) & Import (.qnote / .pptx) ---
+  const safeFileBase = (t) => (t || "QalamNote").replace(/[^\w\u0600-\u06FF-]+/g, "_").slice(0, 48) || "QalamNote";
+
+  const triggerDownload = (blob, filename) => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+
+  const formatPlainNoteText = (n) => {
+    const parts = [];
+    if (n.title) parts.push(n.title);
+    if (n.bodyText) parts.push(n.bodyText);
+    if ((n.checklist || []).length) {
+      parts.push((n.checklist || []).map((c) => `${c.isChecked ? "☑" : "☐"} ${c.text}`).join("\n"));
+    }
+    (n.audioAttachments || []).forEach((r) => {
+      if (r.summary) parts.push(`[${r.title} - Summary]\n${r.summary}`);
+      if (r.transcript) parts.push(`[${r.title} - Transcript]\n${r.transcript}`);
+    });
+    return parts.join("\n\n").trim();
+  };
+
+  const exportNoteAsWord = (n) => {
+    const ar = prefs.lang === "ar";
+    const dir = ar ? "rtl" : "ltr";
+    const tasksHtml = (n.checklist || []).map((c) => `<li>${c.isChecked ? "☑" : "☐"} ${escapeHtml(c.text)}</li>`).join("");
+    const recHtml = (n.audioAttachments || []).map((r) =>
+      (r.summary ? `<h3>${escapeHtml(r.title)} — ${ar ? "الملخص" : "Summary"}</h3><p>${escapeHtml(r.summary).replace(/\n/g, "<br/>")}</p>` : "") +
+      (r.transcript ? `<h3>${escapeHtml(r.title)} — ${ar ? "النص" : "Transcript"}</h3><p>${escapeHtml(r.transcript).replace(/\n/g, "<br/>")}</p>` : "")
+    ).join("");
+    const docHtml = `<!DOCTYPE html><html dir="${dir}"><head><meta charset="utf-8"><title>${escapeHtml(n.title || "QalamNote")}</title></head>` +
+      `<body style="font-family:Calibri,Arial,sans-serif;direction:${dir};text-align:${ar ? "right" : "left"};">` +
+      `<h1>${escapeHtml(n.title || (ar ? "بدون عنوان" : "Untitled"))}</h1>` +
+      `<p>${escapeHtml(n.bodyText || "").replace(/\n/g, "<br/>")}</p>` +
+      (tasksHtml ? `<ul>${tasksHtml}</ul>` : "") + recHtml + `</body></html>`;
+    const blob = new Blob(["\ufeff", docHtml], { type: "application/msword;charset=utf-8" });
+    triggerDownload(blob, `${safeFileBase(n.title)}.doc`);
+    toast(ar ? "تم تصدير ملف Word بنجاح ✓" : "Word document exported ✓");
+  };
+
+  const exportNoteAsPdfPrint = (n) => {
+    const ar = prefs.lang === "ar";
+    const dir = ar ? "rtl" : "ltr";
+    const canvasImgs = Array.from(document.querySelectorAll(".ink-canvas")).map((cv, i) => {
+      try {
+        return `<div style="page-break-after:always;margin-top:16px;"><div style="font-size:11px;color:#64748b;">Page ${i + 1}</div><img src="${cv.toDataURL("image/png")}" style="width:100%;border:1px solid #e2e8f0;border-radius:8px;"/></div>`;
+      } catch { return ""; }
+    }).join("");
+    const w = window.open("", "_blank");
+    if (!w) { window.print(); return; }
+    w.document.write(`<!DOCTYPE html><html dir="${dir}"><head><meta charset="utf-8"><title>${escapeHtml(n.title || "QalamNote")}</title>` +
+      `<style>body{font-family:-apple-system,Arial,sans-serif;padding:24px;direction:${dir};line-height:1.6;}h1{margin-top:0;}</style></head><body>` +
+      `<h1>${escapeHtml(n.title || "")}</h1><div>${escapeHtml(n.bodyText || "").replace(/\n/g, "<br/>")}</div>` +
+      canvasImgs + `<script>setTimeout(()=>window.print(),300);<\/script></body></html>`);
+    w.document.close();
+  };
+
+  const importPptxFile = async (file) => {
+    const ar = prefs.lang === "ar";
+    if (!window.JSZip) {
+      toast(ar ? "مكتبة JSZip لم تُحمّل بعد — تأكد من الاتصال بالإنترنت." : "JSZip not loaded yet — check internet.");
+      return;
+    }
+    toast(ar ? "جارٍ تحويل PowerPoint إلى صفحات..." : "Converting PowerPoint slides...");
+    const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+    const slideFiles = Object.keys(zip.files)
+      .filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k))
+      .sort((a, b) => Number(a.match(/(\d+)\.xml$/)[1]) - Number(b.match(/(\d+)\.xml$/)[1]));
+    const sections = [];
+    for (let i = 0; i < slideFiles.length; i++) {
+      const xmlText = await zip.files[slideFiles[i]].async("text");
+      const doc = new DOMParser().parseFromString(xmlText, "application/xml");
+      const lines = Array.from(doc.getElementsByTagName("a:t")).map((t) => t.textContent || "").filter((s) => s.trim());
+      sections.push(`--- ${ar ? "شريحة" : "Slide"} ${i + 1} ---\n${lines.join("\n")}`);
+    }
+    const baseName = file.name.replace(/\.pptx$/i, "");
+    const n = {
+      id: uid(), title: baseName, bodyText: sections.join("\n\n"), checklist: [],
+      folderId: filter.mode === "FOLDER" ? filter.folderId : null, tagNames: ["PowerPoint"],
+      collaborators: [], isSharedLive: false, lastEditedBy: "",
+      isPinned: false, isFavorite: false, isLocked: false, isArchived: false, isDeleted: false,
+      pageTemplate: "BLANK", paperColorHex: "#FFFFFF", pageCount: Math.max(1, slideFiles.length), ocrText: "",
+      audioAttachments: [], imageAttachments: [], strokes: [],
+      createdAt: nowMs(), updatedAt: nowMs(), syncVersion: 1, deviceId: prefs.deviceId,
+      isDirty: true, driveFileId: null
+    };
+    state.notes.unshift(n);
+    saveState();
+    switchTab("page");
+    openNoteInTab(n.id);
+    toast(ar ? `تم استيراد ${slideFiles.length} شريحة ✓` : `Imported ${slideFiles.length} slides ✓`);
+  };
+
+  const testGeminiApiKey = async () => {
+    const ar = prefs.lang === "ar";
+    const key = ($("geminiKeyInput").value || "").trim();
+    const model = $("geminiModelSelect").value || "gemini-2.5-flash";
+    const st = $("geminiTestStatus");
+    prefs.geminiApiKey = key;
+    prefs.geminiModel = model;
+    savePrefs();
+    applyThemeAndLang();
+    if (!key) {
+      st.textContent = ar ? "أدخل المفتاح أولاً" : "Enter API key first";
+      st.style.color = "#ef4444";
+      return;
+    }
+    st.textContent = ar ? "جارٍ الاختبار..." : "Testing...";
+    st.style.color = "var(--muted)";
+    try {
+      const models = Array.from(new Set([model, "gemini-2.5-flash", "gemini-2.0-flash"]));
+      let okModel = null;
+      let errMsg = "Request failed";
+      for (const m of models) {
+        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+          body: JSON.stringify({ contents: [{ parts: [{ text: "Reply OK" }] }] })
+        });
+        const j = await res.json();
+        if (res.ok) { okModel = m; break; }
+        errMsg = j?.error?.message || `HTTP ${res.status}`;
+        if (res.status !== 404) break;
+      }
+      if (okModel) {
+        prefs.geminiModel = okModel;
+        savePrefs();
+        applyThemeAndLang();
+        st.textContent = ar ? `✓ يعمل بنجاح (${okModel})` : `✓ Working (${okModel})`;
+        st.style.color = "#059669";
+      } else {
+        st.textContent = `✗ ${errMsg}`;
+        st.style.color = "#ef4444";
+      }
+    } catch (e) {
+      st.textContent = `✗ ${e.message}`;
+      st.style.color = "#ef4444";
+    }
+  };
+
   const switchTab = (tab) => {
     activeTab = tab;
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
@@ -854,6 +1287,7 @@
     $("viewChecklist").style.display = tab === "checklist" ? "flex" : "none";
     $("viewMeetings").style.display = tab === "meetings" ? "flex" : "none";
     if (tab === "page") setTimeout(redrawAllCanvases, 30);
+    if (tab === "meetings") renderRecordings();
   };
 
   const openSettings = () => {
@@ -871,6 +1305,7 @@
     const n = {
       id: uid(), title: "", bodyText: "", checklist: [],
       folderId: filter.mode === "FOLDER" ? filter.folderId : null, tagNames: [],
+      collaborators: [], isSharedLive: false, lastEditedBy: "",
       isPinned: false, isFavorite: false, isLocked: false, isArchived: false, isDeleted: false,
       pageTemplate: "LINED", paperColorHex: "#FFFFFF", pageCount: 1, ocrText: "",
       audioAttachments: [], imageAttachments: [], strokes: [],
@@ -891,6 +1326,85 @@
     n.isDeleted = !n.isDeleted; markDirty(n); activeNoteId = filteredNotes()[0]?.id || null; renderAll();
   };
   $("syncBtn").onclick = syncWithDrive;
+
+  // Zoom controls
+  if ($("zoomOutBtn")) $("zoomOutBtn").onclick = () => setNoteZoom(noteZoom - 0.25);
+  if ($("zoomInBtn")) $("zoomInBtn").onclick = () => setNoteZoom(noteZoom + 0.25);
+  if ($("zoomResetBtn")) $("zoomResetBtn").onclick = () => setNoteZoom(1);
+
+  // Share / Export / Live Collab / Gemini Quick buttons
+  if ($("geminiQuickBtn")) $("geminiQuickBtn").onclick = () => { openSettings(); setTimeout(() => $("geminiKeyInput").focus(), 100); };
+  if ($("geminiBannerBtn")) $("geminiBannerBtn").onclick = () => { openSettings(); setTimeout(() => $("geminiKeyInput").focus(), 100); };
+  if ($("testGeminiKeyBtn")) $("testGeminiKeyBtn").onclick = testGeminiApiKey;
+
+  if ($("shareExportBtn")) $("shareExportBtn").onclick = () => $("shareModal").classList.add("open");
+  if ($("closeShareBtn")) $("closeShareBtn").onclick = () => $("shareModal").classList.remove("open");
+  if ($("exportQnoteBtn")) $("exportQnoteBtn").onclick = () => {
+    const n = activeNote(); if (!n) return;
+    triggerDownload(new Blob([JSON.stringify(n, null, 2)], { type: "application/json" }), `${safeFileBase(n.title)}.qnote`);
+    $("shareModal").classList.remove("open");
+    toast(prefs.lang === "ar" ? "تم تصدير ملف .qnote ✓" : "Exported .qnote file ✓");
+  };
+  if ($("exportWordBtn")) $("exportWordBtn").onclick = () => {
+    const n = activeNote(); if (!n) return;
+    exportNoteAsWord(n);
+    $("shareModal").classList.remove("open");
+  };
+  if ($("exportPdfBtn")) $("exportPdfBtn").onclick = () => {
+    const n = activeNote(); if (!n) return;
+    exportNoteAsPdfPrint(n);
+    $("shareModal").classList.remove("open");
+  };
+  if ($("copyPlainTextBtn")) $("copyPlainTextBtn").onclick = async () => {
+    const n = activeNote(); if (!n) return;
+    await navigator.clipboard.writeText(formatPlainNoteText(n));
+    $("shareModal").classList.remove("open");
+    toast(prefs.lang === "ar" ? "تم نسخ النص للمشاركة ✓" : "Copied plain text ✓");
+  };
+
+  if ($("liveShareBtn")) $("liveShareBtn").onclick = () => { renderCollabChips(); $("liveCollabModal").classList.add("open"); };
+  if ($("closeLiveBtn")) $("closeLiveBtn").onclick = () => $("liveCollabModal").classList.remove("open");
+  if ($("inviteCollabBtn")) $("inviteCollabBtn").onclick = inviteCollaborator;
+
+  if ($("importAnyInput")) $("importAnyInput").onchange = async (e) => {
+    const f = e.target.files?.[0]; if (!f) return;
+    e.target.value = "";
+    try {
+      if (f.name.toLowerCase().endsWith(".pptx")) {
+        await importPptxFile(f);
+      } else {
+        const parsed = JSON.parse(await f.text());
+        if (Array.isArray(parsed.notes)) {
+          parsed.notes.forEach((rn) => { state.notes = state.notes.filter((x) => x.id !== rn.id).concat(rn); });
+          saveState(); renderAll();
+        } else if (parsed.id && (parsed.title !== undefined || parsed.bodyText !== undefined)) {
+          const imported = Object.assign({}, parsed, { isDirty: true });
+          state.notes = state.notes.filter((x) => x.id !== imported.id).concat(imported);
+          saveState(); openNoteInTab(imported.id);
+        }
+        toast(prefs.lang === "ar" ? "تم استيراد الملاحظة بنجاح ✓" : "Note imported ✓");
+      }
+    } catch (err) { toast("Import error: " + err.message); }
+  };
+
+  if ($("importAudioInput")) $("importAudioInput").onchange = async (e) => {
+    const f = e.target.files?.[0]; if (!f) return;
+    e.target.value = "";
+    const n = activeNote(); if (!n) return;
+    const id = uid();
+    await saveAudioBlob(id, f);
+    audioUrlCache[id] = URL.createObjectURL(f);
+    n.audioAttachments = n.audioAttachments || [];
+    n.audioAttachments.push({
+      id, filePath: f.name, title: f.name.replace(/\.[^.]+$/, ""),
+      durationMs: 0, createdAt: nowMs(), bookmarks: [],
+      transcript: "", summary: "", languageHint: prefs.meetingLang || "AUTO"
+    });
+    markDirty(n);
+    switchTab("meetings");
+    renderRecordings();
+    toast(prefs.lang === "ar" ? "تم استيراد الصوت — اضغط تفريغ (Gemini)" : "Audio imported — click Transcribe");
+  };
 
   document.querySelectorAll(".tab-btn").forEach((b) => b.onclick = () => switchTab(b.dataset.tab));
   $("modeTextBtn").onclick = () => {
@@ -942,8 +1456,8 @@
   $("langEnBtn").onclick = () => { prefs.lang = "en"; savePrefs(); renderAll(); };
   $("themeLightBtn").onclick = () => { prefs.theme = "light"; savePrefs(); applyThemeAndLang(); };
   $("themeDarkBtn").onclick = () => { prefs.theme = "dark"; savePrefs(); applyThemeAndLang(); };
-  $("geminiKeyInput").oninput = (e) => { prefs.geminiApiKey = e.target.value.trim(); savePrefs(); };
-  $("geminiModelSelect").onchange = (e) => { prefs.geminiModel = e.target.value; savePrefs(); };
+  $("geminiKeyInput").oninput = (e) => { prefs.geminiApiKey = e.target.value.trim(); savePrefs(); applyThemeAndLang(); };
+  $("geminiModelSelect").onchange = (e) => { prefs.geminiModel = e.target.value; savePrefs(); applyThemeAndLang(); };
   $("meetingLangSelect").onchange = (e) => { prefs.meetingLang = e.target.value; savePrefs(); };
   $("driveClientIdInput").oninput = (e) => { prefs.driveClientId = e.target.value.trim(); savePrefs(); };
   $("driveConnectBtn").onclick = connectDrive;
@@ -951,9 +1465,7 @@
 
   $("exportJsonBtn").onclick = () => {
     const manifest = { version: 1, exportedAt: nowMs(), deviceId: prefs.deviceId, folders: state.folders, notes: state.notes };
-    const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = `QalamNotes_Backup_${Date.now()}.json`; a.click();
+    triggerDownload(new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" }), `QalamNotes_Backup_${Date.now()}.json`);
   };
   $("importJsonInput").onchange = async (e) => {
     const f = e.target.files?.[0]; if (!f) return;
@@ -973,5 +1485,7 @@
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
 
   initScrollAutoPagination();
+  initPinchAndZoom();
+  ensureLivePolling();
   renderAll();
 })();

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -85,6 +87,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.qalamnotes.app.QalamNotesApp
 import com.qalamnotes.app.core.i18n.LocalStrings
+import com.qalamnotes.app.core.theme.SuccessGreen
 import com.qalamnotes.app.data.local.NoteEntity
 import com.qalamnotes.app.data.model.AudioAttachment
 import com.qalamnotes.app.data.model.AudioBookmark
@@ -96,17 +99,22 @@ import com.qalamnotes.app.data.model.MeetingLanguageHint
 import com.qalamnotes.app.data.model.PageTemplate
 import com.qalamnotes.app.data.model.PaperColor
 import com.qalamnotes.app.data.model.TextFormatState
+import com.qalamnotes.app.engine.NoteExporter
 import com.qalamnotes.app.engine.OcrEngine
 import com.qalamnotes.app.engine.PdfEngine
+import com.qalamnotes.app.engine.PptxConverter
 import com.qalamnotes.app.ui.components.AudioRecorderView
 import com.qalamnotes.app.ui.components.ChecklistView
 import com.qalamnotes.app.ui.components.DrawingCanvasView
+import com.qalamnotes.app.ui.components.GeminiQuickSetupDialog
+import com.qalamnotes.app.ui.components.LiveCollabDialog
 import com.qalamnotes.app.ui.components.ManageTagsDialog
 import com.qalamnotes.app.ui.components.MoveToFolderDialog
 import com.qalamnotes.app.ui.components.NoteInfoDialog
 import com.qalamnotes.app.ui.components.NoteTabsBar
 import com.qalamnotes.app.ui.components.OcrResultDialog
 import com.qalamnotes.app.ui.components.PinLockDialog
+import com.qalamnotes.app.ui.components.ShareExportDialog
 import com.qalamnotes.app.ui.components.TemplateAndPaperDialog
 import com.qalamnotes.app.ui.components.UnifiedNotePageView
 import kotlinx.coroutines.delay
@@ -191,10 +199,39 @@ fun NoteEditorScreen(
     var showMoveDialog by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
     var showPinSetup by remember { mutableStateOf(false) }
+    var showShareDialog by remember { mutableStateOf(false) }
+    var showGeminiDialog by remember { mutableStateOf(false) }
+    var showLiveCollabDialog by remember { mutableStateOf(false) }
+    var collaboratorsList by remember { mutableStateOf<List<String>>(emptyList()) }
 
     var showOcrDialog by remember { mutableStateOf(false) }
     var ocrLoading by remember { mutableStateOf(false) }
     var ocrText by remember { mutableStateOf("") }
+
+    // Live shared-note active polling (~5s while open in editor)
+    LaunchedEffect(noteId, note?.isSharedLive, note?.driveFileId) {
+        val current = note ?: return@LaunchedEffect
+        if (current.isSharedLive && !current.driveFileId.isNullOrBlank()) {
+            while (true) {
+                delay(5000L)
+                val outcome = app.liveCollabEngine.syncLiveNote(noteId)
+                if (outcome.updated && outcome.mergedBundle != null) {
+                    val m = outcome.mergedBundle
+                    title = m.title
+                    bodyText = m.bodyText
+                    checklist = m.checklist
+                    collaboratorsList = m.collaborators
+                    val grouped = m.strokes.groupBy { it.pageIndex }
+                    strokesByPage = grouped
+                    pageStrokes = grouped[currentPage].orEmpty()
+                    pageCount = maxOf(pageCount, m.pageCount)
+                    saveIndicator = "● Live"
+                } else if (outcome.statusMessage.isNotBlank()) {
+                    saveIndicator = outcome.statusMessage
+                }
+            }
+        }
+    }
 
     fun beginMeetingRecording() {
         val file = app.fileManager.createAudioFile()
@@ -263,6 +300,7 @@ fun NoteEditorScreen(
         checklist = app.repository.decodeChecklist(loaded.checklistJson)
         audioList = app.repository.decodeAudio(loaded.audioJson)
         images = app.repository.decodeImages(loaded.imagesJson)
+        collaboratorsList = app.repository.decodeCollaborators(loaded.collaboratorsJson)
         pageTemplate = runCatching { PageTemplate.valueOf(loaded.pageTemplate) }
             .getOrDefault(PageTemplate.LINED)
         paperColorHex = loaded.paperColorHex
@@ -273,7 +311,7 @@ fun NoteEditorScreen(
         currentPage = 0
         strokesByPage = grouped
         pageStrokes = grouped[0].orEmpty()
-        saveIndicator = s.saved
+        saveIndicator = if (loaded.isSharedLive) "● Live" else s.saved
     }
 
     // Lazily cache PDF pages around the visible page for fast scrolling & low memory
@@ -307,13 +345,15 @@ fun NoteEditorScreen(
                 checklistJson = app.repository.encodeChecklist(checklist),
                 audioJson = app.repository.encodeAudio(audioList),
                 imagesJson = app.repository.encodeImages(images),
+                collaboratorsJson = app.repository.encodeCollaborators(collaboratorsList),
+                isSharedLive = base.isSharedLive || collaboratorsList.isNotEmpty(),
                 pageTemplate = pageTemplate.name,
                 paperColorHex = paperColorHex,
                 pageCount = pageCount
             )
             app.repository.saveNote(updated)
             note = updated
-            saveIndicator = s.saved
+            saveIndicator = if (updated.isSharedLive) "● Live" else s.saved
         }
     }
 
@@ -352,23 +392,61 @@ fun NoteEditorScreen(
         }
     }
 
+    // Supports BOTH PDF and PowerPoint (.pptx → auto-converts to PDF!)
     val pdfPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val file = app.fileManager.copyUriToPdf(uri)
-                if (file != null) {
-                    val pages = maxOf(1, PdfEngine.getPdfPageCount(file))
-                    val base = note ?: return@launch
-                    val updated = base.copy(pdfPath = file.absolutePath, pdfPageCount = pages, pageCount = pages)
-                    app.repository.saveNote(updated)
-                    note = updated
-                    pageCount = pages
-                    currentPage = 0
-                    Toast.makeText(context, s.pdfImported, Toast.LENGTH_SHORT).show()
+                val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+                val isPptx = mime.contains("presentation") || uri.toString().lowercase().endsWith(".pptx")
+                val pdfFile = if (isPptx) {
+                    Toast.makeText(context, if (s.isRtl) "جارٍ تحويل PowerPoint إلى PDF..." else "Converting PowerPoint to PDF...", Toast.LENGTH_SHORT).show()
+                    val pptx = app.fileManager.copyUriToPptx(uri) ?: return@launch
+                    val out = app.fileManager.createExportPdfFile(title.ifBlank { "Slides" })
+                    val count = PptxConverter.convertPptxToPdf(pptx, out)
+                    if (count <= 0) {
+                        Toast.makeText(context, "Could not convert PPTX", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    out
+                } else {
+                    app.fileManager.copyUriToPdf(uri) ?: return@launch
                 }
+
+                val pages = maxOf(1, PdfEngine.getPdfPageCount(pdfFile))
+                val base = note ?: return@launch
+                val updated = base.copy(pdfPath = pdfFile.absolutePath, pdfPageCount = pages, pageCount = pages)
+                app.repository.saveNote(updated)
+                note = updated
+                pageCount = pages
+                currentPage = 0
+                pdfBitmapsByPage = emptyMap()
+                Toast.makeText(context, s.pdfImported, Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    fun exportAndShareQnote() {
+        val current = note ?: return
+        scope.launch {
+            persistCurrentState()
+            val bundle = app.repository.exportNoteBundle(current.copy(title = title, bodyText = bodyText))
+            val outFile = app.fileManager.createExportQnoteFile(title)
+            NoteExporter.exportAsQnote(outFile, bundle)
+            app.fileManager.shareFile(outFile, "application/octet-stream", "Share .qnote")
+        }
+    }
+
+    fun exportAndShareDocx() {
+        scope.launch {
+            val outFile = app.fileManager.createExportDocxFile(title)
+            NoteExporter.exportAsDocx(outFile, title, bodyText, checklist, audioList, images)
+            app.fileManager.shareFile(
+                outFile,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "Share Word (.docx)"
+            )
         }
     }
 
@@ -474,11 +552,27 @@ fun NoteEditorScreen(
                             )
                         }
                     }
+                    IconButton(onClick = { showGeminiDialog = true }) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            "Google Gemini AI",
+                            tint = if (geminiApiKey.isNotBlank()) androidx.compose.ui.graphics.Color(0xFF4285F4)
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = { showLiveCollabDialog = true }) {
+                        Icon(
+                            Icons.Rounded.GroupAdd,
+                            "Live Share",
+                            tint = if (collaboratorsList.isNotEmpty() || note?.isSharedLive == true) SuccessGreen
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     IconButton(onClick = { showTemplateDialog = true }) {
                         Icon(Icons.Rounded.Palette, s.pageStyle)
                     }
-                    IconButton(onClick = { exportAndSharePdf() }) {
-                        Icon(Icons.Rounded.PictureAsPdf, s.exportPdf)
+                    IconButton(onClick = { showShareDialog = true }) {
+                        Icon(Icons.Rounded.Share, s.shareNote)
                     }
                     Box {
                         IconButton(onClick = { showOverflowMenu = true }) {
@@ -829,7 +923,8 @@ fun NoteEditorScreen(
                                 ChecklistItem(id = UUID.randomUUID().toString(), text = txt)
                             }
                             checklist = checklist + appended
-                        }
+                        },
+                        onOpenGeminiSetup = { showGeminiDialog = true }
                     )
 
                     EditorTab.PDF -> {
@@ -851,18 +946,26 @@ fun NoteEditorScreen(
                                     Text(s.noPdfAttached, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                     Spacer(Modifier.height(8.dp))
                                     Text(
-                                        s.pickPdfPrompt,
+                                        if (s.isRtl) "اختر ملف PDF أو PowerPoint (.pptx) وسيتحول تلقائياً لـ PDF للكتابة والتظليل عليه"
+                                        else "Pick a PDF or PowerPoint (.pptx) — PPTX auto-converts to PDF for annotation",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Spacer(Modifier.height(18.dp))
                                     Button(
-                                        onClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+                                        onClick = {
+                                            pdfPicker.launch(
+                                                arrayOf(
+                                                    "application/pdf",
+                                                    "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                                                )
+                                            )
+                                        },
                                         shape = RoundedCornerShape(16.dp)
                                     ) {
                                         Icon(Icons.Rounded.PictureAsPdf, null)
                                         Spacer(Modifier.width(8.dp))
-                                        Text(s.importPdf)
+                                        Text(if (s.isRtl) "استيراد PDF / PowerPoint" else "Import PDF / PowerPoint")
                                     }
                                 }
                             }
@@ -887,6 +990,44 @@ fun NoteEditorScreen(
                 }
             }
         }
+    }
+
+    if (showShareDialog) {
+        ShareExportDialog(
+            onExportQnote = { exportAndShareQnote() },
+            onExportPdf = { exportAndSharePdf() },
+            onExportDocx = { exportAndShareDocx() },
+            onShareText = {
+                val shareBody = NoteExporter.formatAsShareText(title, bodyText, checklist, audioList)
+                app.fileManager.shareText(title, shareBody, s.shareNote)
+            },
+            onDismiss = { showShareDialog = false }
+        )
+    }
+
+    if (showGeminiDialog) {
+        GeminiQuickSetupDialog(
+            app = app,
+            currentKey = geminiApiKey,
+            currentModel = geminiModel,
+            onSaved = {},
+            onDismiss = { showGeminiDialog = false }
+        )
+    }
+
+    if (showLiveCollabDialog) {
+        LiveCollabDialog(
+            app = app,
+            noteId = noteId,
+            collaborators = collaboratorsList,
+            onCollaboratorsUpdated = { updated ->
+                collaboratorsList = updated
+                note = note?.copy(isSharedLive = updated.isNotEmpty())
+                persistCurrentState()
+            },
+            onExportQnoteFile = { exportAndShareQnote() },
+            onDismiss = { showLiveCollabDialog = false }
+        )
     }
 
     if (showTemplateDialog) {

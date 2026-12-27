@@ -228,6 +228,64 @@ class GoogleDriveClient(private val context: Context) {
             }
         }
 
+    /**
+     * Grants live writer access on a synced `.qnote` / `note_*.json` file to another user's Google account.
+     */
+    suspend fun shareFileWithEmail(
+        token: String,
+        fileId: String,
+        email: String,
+        role: String = "writer"
+    ): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("type", "user")
+            put("role", role)
+            put("emailAddress", email.trim())
+        }
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files/$fileId/permissions?sendNotificationEmail=true")
+            .header("Authorization", "Bearer $token")
+            .post(body.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
+            .build()
+        http.newCall(req).execute().use { resp ->
+            resp.isSuccessful
+        }
+    }
+
+    /**
+     * Finds shared QalamNotes files shared WITH the current user by collaborators.
+     */
+    suspend fun listSharedWithMeNotes(token: String): List<DriveFileMeta> =
+        withContext(Dispatchers.IO) {
+            val q = URLEncoder.encode(
+                "sharedWithMe = true and name contains 'note_' and name contains '.json' and trashed = false",
+                "UTF-8"
+            )
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/drive/v3/files?q=$q&pageSize=100&fields=files(id,name,mimeType,modifiedTime)")
+                .header("Authorization", "Bearer $token")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext emptyList()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("files") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val iso = o.optString("modifiedTime", "")
+                        add(
+                            DriveFileMeta(
+                                id = o.getString("id"),
+                                name = o.getString("name"),
+                                mimeType = o.optString("mimeType", ""),
+                                modifiedTimeIso = iso,
+                                modifiedTimeMs = parseIsoTime(iso)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
     private fun parseIsoTime(iso: String): Long {
         if (iso.isBlank()) return 0L
         return runCatching {

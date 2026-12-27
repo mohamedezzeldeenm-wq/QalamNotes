@@ -12,6 +12,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,9 +66,12 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Title
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -89,14 +96,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -193,6 +207,27 @@ fun UnifiedNotePageView(
     val redoStack = remember { mutableStateListOf<Pair<Int, List<DrawingStroke>>>() }
     var selectedIdsByPage by remember { mutableStateOf<Map<Int, Set<String>>>(emptyMap()) }
     var showClearConfirm by remember { mutableStateOf(false) }
+
+    // Samsung Notes-style pinch-to-zoom state (100%..400%)
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun clampZoomAndPan(newZoom: Float, newPan: Offset) {
+        val z = newZoom.coerceIn(1f, 4f)
+        if (z <= 1.01f) {
+            zoomScale = 1f
+            panOffset = Offset.Zero
+        } else {
+            val maxX = (viewportSize.width * (z - 1f)) / 2f
+            val maxY = (viewportSize.height * (z - 1f)) / 2f
+            zoomScale = z
+            panOffset = Offset(
+                x = newPan.x.coerceIn(-maxX, maxX),
+                y = newPan.y.coerceIn(-maxY, maxY)
+            )
+        }
+    }
 
     // Track visible page index & auto-append next page when scrolling past last non-empty page
     val firstVisiblePage by remember { derivedStateOf { listState.firstVisibleItemIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)) } }
@@ -348,97 +383,169 @@ fun UnifiedNotePageView(
             }
         }
 
-        // Continuous vertically stacked pages (Samsung Notes style!)
-        LazyColumn(
-            state = listState,
-            // In PEN mode, let user scroll via stylus-only/2-finger or page strip; in TEXT mode free finger scroll!
-            userScrollEnabled = inputMode == UnifiedInputMode.TEXT || localStylusOnly,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+        // Continuous vertically stacked pages with Samsung Notes-style 2-finger pinch-to-zoom (100%..400%)
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .clipToBounds()
+                .onSizeChanged { viewportSize = it }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            val pressed = event.changes.count { it.pressed }
+                            if (pressed >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                if (zoomChange != 1f || panChange != Offset.Zero) {
+                                    clampZoomAndPan(zoomScale * zoomChange, panOffset + panChange)
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
         ) {
-            items(count = pageCount, key = { "page_$it" }) { pageIndex ->
-                val pageStrokes = strokesByPage[pageIndex].orEmpty()
-                val pdfBmp = pdfBitmapsByPage[pageIndex]
-                val selIds = selectedIdsByPage[pageIndex].orEmpty()
+            LazyColumn(
+                state = listState,
+                // In PEN mode, let user scroll via stylus-only/2-finger or page strip; in TEXT mode free finger scroll!
+                userScrollEnabled = inputMode == UnifiedInputMode.TEXT || localStylusOnly,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = zoomScale
+                        scaleY = zoomScale
+                        translationX = panOffset.x
+                        translationY = panOffset.y
+                        transformOrigin = TransformOrigin.Center
+                    }
+            ) {
+                items(count = pageCount, key = { "page_$it" }) { pageIndex ->
+                    val pageStrokes = strokesByPage[pageIndex].orEmpty()
+                    val pdfBmp = pdfBitmapsByPage[pageIndex]
+                    val selIds = selectedIdsByPage[pageIndex].orEmpty()
 
-                StackedPageSheet(
-                    pageIndex = pageIndex,
-                    totalPages = pageCount,
-                    isFirstPage = pageIndex == 0,
-                    isLastPage = pageIndex == pageCount - 1,
-                    isPdfAttached = isPdfAttached,
-                    backgroundBitmap = pdfBmp,
-                    template = template,
-                    paperColorHex = paperColorHex,
-                    bodyText = bodyText,
-                    formatState = formatState,
-                    images = images,
-                    strokes = pageStrokes,
-                    selectedIds = selIds,
-                    inputMode = inputMode,
-                    activeTool = activeTool,
-                    activeColor = activeColor,
-                    strokeWidth = strokeWidth,
-                    shapeSnapEnabled = shapeSnapEnabled,
-                    stylusOnly = localStylusOnly,
-                    onBodyChange = onBodyChange,
-                    onPickImage = onPickImage,
-                    onRemoveImage = onRemoveImage,
-                    onOcrImage = onOcrImage,
-                    onFocusPage = { activeEditPage = pageIndex },
-                    onSelectionChanged = { newIds ->
-                        activeEditPage = pageIndex
-                        selectedIdsByPage = if (newIds.isEmpty()) {
-                            selectedIdsByPage - pageIndex
-                        } else {
-                            mapOf(pageIndex to newIds)
+                    StackedPageSheet(
+                        pageIndex = pageIndex,
+                        totalPages = pageCount,
+                        isFirstPage = pageIndex == 0,
+                        isLastPage = pageIndex == pageCount - 1,
+                        isPdfAttached = isPdfAttached,
+                        backgroundBitmap = pdfBmp,
+                        template = template,
+                        paperColorHex = paperColorHex,
+                        bodyText = bodyText,
+                        formatState = formatState,
+                        images = images,
+                        strokes = pageStrokes,
+                        selectedIds = selIds,
+                        inputMode = inputMode,
+                        activeTool = activeTool,
+                        activeColor = activeColor,
+                        strokeWidth = strokeWidth,
+                        shapeSnapEnabled = shapeSnapEnabled,
+                        stylusOnly = localStylusOnly,
+                        onBodyChange = onBodyChange,
+                        onPickImage = onPickImage,
+                        onRemoveImage = onRemoveImage,
+                        onOcrImage = onOcrImage,
+                        onFocusPage = { activeEditPage = pageIndex },
+                        onSelectionChanged = { newIds ->
+                            activeEditPage = pageIndex
+                            selectedIdsByPage = if (newIds.isEmpty()) {
+                                selectedIdsByPage - pageIndex
+                            } else {
+                                mapOf(pageIndex to newIds)
+                            }
+                        },
+                        onStrokesCommit = { updated, recordUndo ->
+                            activeEditPage = pageIndex
+                            if (recordUndo) pushUndo(pageIndex, pageStrokes)
+                            onPageStrokesChanged(pageIndex, updated)
+                        },
+                        onAutoAppendNextPage = {
+                            if (!isPdfAttached && pageIndex == pageCount - 1) {
+                                onAddPageAuto()
+                            }
                         }
-                    },
-                    onStrokesCommit = { updated, recordUndo ->
-                        activeEditPage = pageIndex
-                        if (recordUndo) pushUndo(pageIndex, pageStrokes)
-                        onPageStrokesChanged(pageIndex, updated)
-                    },
-                    onAutoAppendNextPage = {
-                        if (!isPdfAttached && pageIndex == pageCount - 1) {
-                            onAddPageAuto()
+                    )
+                }
+
+                // Trailing seamless "Next page / Add page" sentinel card
+                if (!isPdfAttached) {
+                    item(key = "add_page_sentinel") {
+                        Surface(
+                            onClick = onAddPageAuto,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(84.dp)
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Rounded.Add, null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "${s.addPage} (${pageCount + 1})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
-                )
+                }
             }
 
-            // Trailing seamless "Next page / Add page" sentinel card
-            if (!isPdfAttached) {
-                item(key = "add_page_sentinel") {
-                    Surface(
-                        onClick = onAddPageAuto,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(84.dp)
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(16.dp)
-                            )
+            // Floating zoom pill (shown when zoomed in, tap % to reset to 100%)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = zoomScale > 1.01f,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(20.dp),
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                        IconButton(
+                            onClick = { clampZoomAndPan(zoomScale - 0.5f, panOffset) },
+                            modifier = Modifier.size(30.dp)
                         ) {
-                            Icon(Icons.Rounded.Add, null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "${s.addPage} (${pageCount + 1})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Icon(Icons.Rounded.ZoomOut, "Zoom out", tint = MaterialTheme.colorScheme.inverseOnSurface, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = "${(zoomScale * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier
+                                .clickable { clampZoomAndPan(1f, Offset.Zero) }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                        IconButton(
+                            onClick = { clampZoomAndPan(zoomScale + 0.5f, panOffset) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.ZoomIn, "Zoom in", tint = MaterialTheme.colorScheme.inverseOnSurface, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -907,6 +1014,19 @@ private fun StackedPageSheet(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInteropFilter { event ->
+                        // Let 2-finger pinch-to-zoom pass cleanly without leaving stray dots!
+                        if (event.pointerCount >= 2 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                            if (activePoints.isNotEmpty()) {
+                                activePoints = emptyList()
+                                renderTick++
+                            }
+                            if (lassoPolygon.isNotEmpty()) {
+                                lassoPolygon = emptyList()
+                                renderTick++
+                            }
+                            return@pointerInteropFilter false
+                        }
+
                         val toolType = event.getToolType(0)
                         val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS
                         val isStylusEraser = toolType == MotionEvent.TOOL_TYPE_ERASER

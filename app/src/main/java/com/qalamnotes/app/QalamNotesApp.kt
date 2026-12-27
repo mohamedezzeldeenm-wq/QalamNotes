@@ -10,6 +10,7 @@ import com.qalamnotes.app.data.repository.NotesRepository
 import com.qalamnotes.app.engine.AudioEngine
 import com.qalamnotes.app.engine.GeminiClient
 import com.qalamnotes.app.sync.GoogleDriveClient
+import com.qalamnotes.app.sync.LiveCollabEngine
 import com.qalamnotes.app.sync.LocalBackupManager
 import com.qalamnotes.app.sync.SyncEngine
 import com.qalamnotes.app.sync.SyncWorker
@@ -34,6 +35,8 @@ class QalamNotesApp : Application() {
         private set
     lateinit var syncEngine: SyncEngine
         private set
+    lateinit var liveCollabEngine: LiveCollabEngine
+        private set
     lateinit var backupManager: LocalBackupManager
         private set
     lateinit var audioEngine: AudioEngine
@@ -54,6 +57,7 @@ class QalamNotesApp : Application() {
         lockManager = LockManager(prefs)
         driveClient = GoogleDriveClient(this)
         syncEngine = SyncEngine(driveClient, repository, prefs)
+        liveCollabEngine = LiveCollabEngine(driveClient, repository, prefs)
         backupManager = LocalBackupManager(this, repository, fileManager, prefs)
         audioEngine = AudioEngine(this)
         geminiClient = GeminiClient()

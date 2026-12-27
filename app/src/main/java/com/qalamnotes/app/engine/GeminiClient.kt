@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
 data class MeetingTranscriptionResult(
     val transcript: String,
     val summary: String = "",
-    val actionItems: List<String> = emptyList()
+    val actionItems: List<String> = emptyList(),
+    val modelUsed: String = ""
 )
 
 sealed class GeminiResult {
@@ -36,15 +37,16 @@ sealed class GeminiResult {
 
 /**
  * Lightweight HTTPS-only client for Google Gemini audio transcription & meeting summarization.
- * Supports Arabic, English, and mixed Arabic/English speech.
- * Automatically switches between inline Base64 (<= 14 MB) and Gemini Files API resumable upload (> 14 MB).
+ * Fixes MIME type mapping (official `audio/m4a`, `audio/webm`, `audio/mp3`, `audio/wav`, etc.),
+ * handles inline Base64 (<= 14 MB) and Files API resumable upload (> 14 MB),
+ * and retries automatically with fallback Gemini models on HTTP 404 model-not-found errors.
  */
 class GeminiClient {
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(120, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
+        .readTimeout(240, TimeUnit.SECONDS)
         .build()
 
     suspend fun transcribeMeeting(
@@ -57,7 +59,7 @@ class GeminiClient {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) {
             return@withContext GeminiResult.Error(
-                "Gemini API Key is missing. Add it in Settings → Google Gemini AI.",
+                "Gemini API Key is missing. Tap the Gemini ✦ icon or open Settings to add it.",
                 isMissingKey = true
             )
         }
@@ -65,15 +67,9 @@ class GeminiClient {
             return@withContext GeminiResult.Error("Audio file not found or empty")
         }
 
-        val mimeType = when (audioFile.extension.lowercase()) {
-            "mp3" -> "audio/mp3"
-            "wav" -> "audio/wav"
-            "ogg" -> "audio/ogg"
-            "aac" -> "audio/aac"
-            else -> "audio/mp4"
-        }
-
+        val mimeType = normalizeAudioMimeType(audioFile.name)
         var uploadedFileName: String? = null
+
         try {
             val audioPart = if (audioFile.length() <= MAX_INLINE_BYTES) {
                 val base64 = Base64.encodeToString(audioFile.readBytes(), Base64.NO_WRAP)
@@ -117,30 +113,43 @@ class GeminiClient {
                         }
                     }
                 )
+                .toString()
 
-            val url = "$BASE_URL/v1beta/models/$model:generateContent"
-            val req = Request.Builder()
-                .url(url)
-                .header("x-goog-api-key", cleanKey)
-                .post(requestBodyJson.toString().toRequestBody(JSON_MEDIA))
-                .build()
+            val candidateModels = buildModelFallbackList(model)
+            var lastError = "Gemini request failed"
 
-            http.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return@withContext GeminiResult.Error(extractApiError(resp.code, raw))
+            for (candidateModel in candidateModels) {
+                val url = "$BASE_URL/v1beta/models/$candidateModel:generateContent"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", cleanKey)
+                    .post(requestBodyJson.toRequestBody(JSON_MEDIA))
+                    .build()
+
+                http.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val text = extractCandidateText(raw)
+                        if (text.isBlank()) {
+                            return@withContext GeminiResult.Error(
+                                "Gemini returned an empty transcript. Make sure the recording contains clear speech."
+                            )
+                        }
+                        val parsed = parseResponse(text, includeSummary).copy(modelUsed = candidateModel)
+                        return@withContext GeminiResult.Success(parsed)
+                    } else {
+                        lastError = extractApiError(resp.code, raw)
+                        // Only retry fallback models on 404 (model unavailable / deprecated)
+                        if (resp.code != 404) {
+                            return@withContext GeminiResult.Error(lastError)
+                        }
+                    }
                 }
-                val text = extractCandidateText(raw)
-                if (text.isBlank()) {
-                    return@withContext GeminiResult.Error("Gemini returned an empty transcript")
-                }
-                val parsed = parseResponse(text, includeSummary)
-                GeminiResult.Success(parsed)
             }
+            GeminiResult.Error(lastError)
         } catch (e: Exception) {
-            GeminiResult.Error(e.localizedMessage ?: "Gemini request failed")
+            GeminiResult.Error(e.localizedMessage ?: "Gemini network error")
         } finally {
-            // Delete remote temporary audio file right after transcription for user privacy
             uploadedFileName?.let { name ->
                 runCatching { deleteRemoteFile(cleanKey, name) }
             }
@@ -162,19 +171,25 @@ class GeminiClient {
                             JSONArray().put(JSONObject().put("text", "Reply with OK only."))
                         )
                     )
-                )
-                val req = Request.Builder()
-                    .url("$BASE_URL/v1beta/models/$model:generateContent")
-                    .header("x-goog-api-key", cleanKey)
-                    .post(payload.toString().toRequestBody(JSON_MEDIA))
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        throw IOException(extractApiError(resp.code, raw))
+                ).toString()
+
+                var lastErr = "Connection failed"
+                for (candidateModel in buildModelFallbackList(model)) {
+                    val req = Request.Builder()
+                        .url("$BASE_URL/v1beta/models/$candidateModel:generateContent")
+                        .header("x-goog-api-key", cleanKey)
+                        .post(payload.toRequestBody(JSON_MEDIA))
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (resp.isSuccessful) {
+                            return@runCatching "$candidateModel: " + extractCandidateText(raw).ifBlank { "OK" }
+                        }
+                        lastErr = extractApiError(resp.code, raw)
+                        if (resp.code != 404) throw IOException(lastErr)
                     }
-                    extractCandidateText(raw).ifBlank { "OK" }
                 }
+                throw IOException(lastErr)
             }
         }
 
@@ -216,16 +231,19 @@ class GeminiClient {
             if (!resp.isSuccessful) {
                 throw IOException("Files API upload failed: HTTP ${resp.code} $raw")
             }
-            val fileObj = JSONObject(raw).getJSONObject("file")
+            val fileObj = jsonParser.parseToJsonElement(raw).jsonObject["file"]?.jsonObject
+                ?: throw IOException("Invalid Files API response")
             UploadedFile(
-                name = fileObj.getString("name"),
-                uri = fileObj.getString("uri")
+                name = fileObj["name"]?.jsonPrimitive?.contentOrNull
+                    ?: throw IOException("Missing file name in upload response"),
+                uri = fileObj["uri"]?.jsonPrimitive?.contentOrNull
+                    ?: throw IOException("Missing file URI in upload response")
             )
         }
     }
 
     private suspend fun waitUntilFileActive(apiKey: String, fileName: String) {
-        repeat(20) {
+        repeat(25) {
             val req = Request.Builder()
                 .url("$BASE_URL/v1beta/$fileName")
                 .header("x-goog-api-key", apiKey)
@@ -233,7 +251,10 @@ class GeminiClient {
                 .build()
             val state = http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return
-                JSONObject(resp.body?.string().orEmpty()).optString("state", "ACTIVE")
+                val raw = resp.body?.string().orEmpty()
+                runCatching {
+                    jsonParser.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull() ?: "ACTIVE"
             }
             if (state == "ACTIVE") return
             if (state == "FAILED") throw IOException("Gemini audio processing failed")
@@ -252,8 +273,43 @@ class GeminiClient {
 
     companion object {
         private const val BASE_URL = "https://generativelanguage.googleapis.com"
-        private const val MAX_INLINE_BYTES = 14L * 1024L * 1024L // 14 MB safe inline limit
+        private const val MAX_INLINE_BYTES = 14L * 1024L * 1024L
         private val JSON_MEDIA = "application/json; charset=UTF-8".toMediaType()
+        private val jsonParser = Json { ignoreUnknownKeys = true }
+
+        /**
+         * Official Gemini API audio MIME types (stripped of codec parameters like `;codecs=opus`).
+         */
+        fun normalizeAudioMimeType(fileNameOrMime: String): String {
+            val clean = fileNameOrMime.substringBefore(";").trim().lowercase()
+            return when {
+                clean.startsWith("audio/") -> when (clean) {
+                    "audio/x-m4a", "audio/mp4a-latm" -> "audio/m4a"
+                    "audio/x-wav" -> "audio/wav"
+                    "audio/x-aac" -> "audio/aac"
+                    "audio/mp3", "audio/mpeg" -> "audio/mp3"
+                    else -> clean
+                }
+                clean.endsWith(".m4a") -> "audio/m4a"
+                clean.endsWith(".mp4") -> "audio/mp4"
+                clean.endsWith(".mp3") -> "audio/mp3"
+                clean.endsWith(".wav") -> "audio/wav"
+                clean.endsWith(".ogg") -> "audio/ogg"
+                clean.endsWith(".opus") -> "audio/opus"
+                clean.endsWith(".aac") -> "audio/aac"
+                clean.endsWith(".flac") -> "audio/flac"
+                clean.endsWith(".webm") -> "audio/webm"
+                else -> "audio/m4a"
+            }
+        }
+
+        fun buildModelFallbackList(preferred: String): List<String> {
+            return listOf(
+                preferred.trim().ifBlank { "gemini-2.5-flash" },
+                "gemini-2.5-flash",
+                "gemini-2.0-flash"
+            ).distinct()
+        }
 
         fun buildPrompt(hint: MeetingLanguageHint, includeSummary: Boolean): String {
             val langInstruction = when (hint) {
@@ -286,8 +342,6 @@ class GeminiClient {
                 """.trimIndent()
             }
         }
-
-        private val jsonParser = Json { ignoreUnknownKeys = true }
 
         fun extractCandidateText(rawResponseJson: String): String {
             return runCatching {

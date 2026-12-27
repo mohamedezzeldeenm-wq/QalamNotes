@@ -98,7 +98,9 @@ import com.qalamnotes.app.data.local.TagEntity
 import com.qalamnotes.app.data.model.NoteFilterMode
 import com.qalamnotes.app.data.model.PageTemplate
 import com.qalamnotes.app.data.model.SortMode
+import com.qalamnotes.app.engine.NoteExporter
 import com.qalamnotes.app.engine.PdfEngine
+import com.qalamnotes.app.engine.PptxConverter
 import com.qalamnotes.app.ui.components.CreateFolderDialog
 import com.qalamnotes.app.ui.components.MoveToFolderDialog
 import com.qalamnotes.app.ui.components.NoteCard
@@ -162,16 +164,38 @@ fun HomeScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val copied = app.fileManager.copyUriToPdf(uri)
-                if (copied != null) {
-                    val pages = PdfEngine.getPdfPageCount(copied)
-                    val note = app.repository.createNote(
-                        title = "PDF Note",
-                        template = PageTemplate.BLANK,
-                        pdfPath = copied.absolutePath,
-                        pdfPageCount = maxOf(1, pages)
-                    )
-                    openNoteSmart(note.id, "PDF")
+                val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+                val isPptx = mime.contains("presentation") || uri.toString().lowercase().endsWith(".pptx")
+                val pdfFile = if (isPptx) {
+                    val pptx = app.fileManager.copyUriToPptx(uri) ?: return@launch
+                    val out = app.fileManager.createExportPdfFile("Slides")
+                    val slideCount = PptxConverter.convertPptxToPdf(pptx, out)
+                    if (slideCount <= 0) return@launch
+                    out
+                } else {
+                    app.fileManager.copyUriToPdf(uri) ?: return@launch
+                }
+                val pages = PdfEngine.getPdfPageCount(pdfFile)
+                val note = app.repository.createNote(
+                    title = if (isPptx) "PowerPoint Slides" else "PDF Note",
+                    template = PageTemplate.BLANK,
+                    pdfPath = pdfFile.absolutePath,
+                    pdfPageCount = maxOf(1, pages)
+                )
+                openNoteSmart(note.id, "PDF")
+            }
+        }
+    }
+
+    val qnotePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val bundle = NoteExporter.readQnoteFromUri(context, uri)
+                if (bundle != null) {
+                    val imported = app.repository.importNoteBundle(bundle)
+                    openNoteSmart(imported.id, "PAGE")
                 }
             }
         }
@@ -440,9 +464,18 @@ fun HomeScreen(
                                 horizontalAlignment = Alignment.End,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                FabMiniRow(s.importPdf, Icons.Rounded.PictureAsPdf) {
+                                FabMiniRow(if (s.isRtl) "استيراد .qnote" else "Import .qnote", Icons.Rounded.Description) {
                                     fabExpanded = false
-                                    pdfPicker.launch(arrayOf("application/pdf"))
+                                    qnotePicker.launch(arrayOf("*/*"))
+                                }
+                                FabMiniRow(if (s.isRtl) "استيراد PDF / PPTX" else "Import PDF / PPTX", Icons.Rounded.PictureAsPdf) {
+                                    fabExpanded = false
+                                    pdfPicker.launch(
+                                        arrayOf(
+                                            "application/pdf",
+                                            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                                        )
+                                    )
                                 }
                                 FabMiniRow(s.newChecklist, Icons.Rounded.CheckBox) {
                                     fabExpanded = false

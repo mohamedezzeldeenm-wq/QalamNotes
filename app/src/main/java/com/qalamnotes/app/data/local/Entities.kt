@@ -69,7 +69,10 @@ data class NoteEntity(
     val driveFileId: String? = null,
     val syncStatus: String = SyncStatus.LOCAL_ONLY.name,
     val isDirty: Boolean = true,
-    val deviceId: String = ""
+    val deviceId: String = "",
+    val collaboratorsJson: String = "[]",
+    val isSharedLive: Boolean = false,
+    val lastEditedBy: String = ""
 )
 
 @Entity(

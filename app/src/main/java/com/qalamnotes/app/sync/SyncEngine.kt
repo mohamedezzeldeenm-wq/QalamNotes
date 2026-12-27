@@ -85,13 +85,16 @@ class SyncEngine(
                 mode = mode
             )
 
-            // 2. Pull remote notes & resolve conflicts
+            // 2. Pull remote notes (own folder + sharedWithMe live notes!) & resolve conflicts
             _statusText.value = "Pulling notes from Drive..."
             val localNotesById = repository.getAllNotes().associateBy { it.id }.toMutableMap()
-            val noteFiles = remoteFiles.filter {
-                it.name.startsWith(GoogleDriveClient.NOTE_PREFIX) &&
-                    it.name.endsWith(GoogleDriveClient.NOTE_SUFFIX)
-            }
+            val sharedWithMe = runCatching { driveClient.listSharedWithMeNotes(token) }.getOrDefault(emptyList())
+            val noteFiles = (remoteFiles + sharedWithMe)
+                .distinctBy { it.id }
+                .filter {
+                    it.name.startsWith(GoogleDriveClient.NOTE_PREFIX) &&
+                        it.name.endsWith(GoogleDriveClient.NOTE_SUFFIX)
+                }
             val strategy = prefs.conflictStrategy.value
 
             for (fileMeta in noteFiles) {

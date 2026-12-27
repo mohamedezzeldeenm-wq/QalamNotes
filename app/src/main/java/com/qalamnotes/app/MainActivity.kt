@@ -23,7 +23,9 @@ import com.qalamnotes.app.core.i18n.LocalStrings
 import com.qalamnotes.app.core.i18n.stringsFor
 import com.qalamnotes.app.core.theme.QalamNotesTheme
 import com.qalamnotes.app.data.model.PageTemplate
+import com.qalamnotes.app.engine.NoteExporter
 import com.qalamnotes.app.engine.PdfEngine
+import com.qalamnotes.app.engine.PptxConverter
 import com.qalamnotes.app.ui.screens.HomeScreen
 import com.qalamnotes.app.ui.screens.NoteEditorScreen
 import com.qalamnotes.app.ui.screens.SettingsScreen
@@ -53,7 +55,7 @@ class MainActivity : FragmentActivity() {
             val navController = rememberNavController()
             val scope = rememberCoroutineScope()
 
-            // Handle external PDF VIEW or SEND text intents
+            // Handle external PDF / PPTX / .qnote VIEW or SEND text intents
             LaunchedEffect(Unit) {
                 val incoming = intent ?: return@LaunchedEffect
                 when {
@@ -69,8 +71,38 @@ class MainActivity : FragmentActivity() {
                                     pdfPath = copied.absolutePath,
                                     pdfPageCount = pages
                                 )
-                                navController.navigate("editor/${note.id}/PDF")
+                                navController.navigate("editor/${note.id}/PAGE")
                             }
+                        }
+                    }
+
+                    incoming.action == Intent.ACTION_VIEW &&
+                        incoming.type == "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> {
+                        val uri: Uri = incoming.data ?: return@LaunchedEffect
+                        scope.launch {
+                            val pptx = app.fileManager.copyUriToPptx(uri) ?: return@launch
+                            val outPdf = app.fileManager.createExportPdfFile("Slides")
+                            val slideCount = PptxConverter.convertPptxToPdf(pptx, outPdf)
+                            if (slideCount > 0) {
+                                val note = app.repository.createNote(
+                                    title = "PowerPoint Slides",
+                                    template = PageTemplate.BLANK,
+                                    pdfPath = outPdf.absolutePath,
+                                    pdfPageCount = slideCount
+                                )
+                                navController.navigate("editor/${note.id}/PAGE")
+                            }
+                        }
+                    }
+
+                    incoming.action == Intent.ACTION_VIEW &&
+                        (incoming.data?.toString()?.endsWith(".qnote", ignoreCase = true) == true) -> {
+                        val uri: Uri = incoming.data ?: return@LaunchedEffect
+                        scope.launch {
+                            val bundle = NoteExporter.readQnoteFromUri(this@MainActivity, uri) ?: return@launch
+                            val imported = app.repository.importNoteBundle(bundle)
+                            app.openTabsManager.openNote(imported.id)
+                            navController.navigate("editor/${imported.id}/PAGE")
                         }
                     }
 
@@ -83,7 +115,7 @@ class MainActivity : FragmentActivity() {
                                     title = sharedTitle,
                                     bodyText = sharedText
                                 )
-                                navController.navigate("editor/${note.id}/TEXT")
+                                navController.navigate("editor/${note.id}/PAGE")
                             }
                         }
                     }

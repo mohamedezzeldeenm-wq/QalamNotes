@@ -190,7 +190,10 @@ data class RemoteNoteBundle(
     val createdAt: Long,
     val updatedAt: Long,
     val syncVersion: Int = 1,
-    val deviceId: String = ""
+    val deviceId: String = "",
+    val collaborators: List<String> = emptyList(),
+    val isSharedLive: Boolean = false,
+    val lastEditedBy: String = ""
 )
 
 @Serializable

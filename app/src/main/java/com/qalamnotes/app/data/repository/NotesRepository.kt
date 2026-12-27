@@ -74,6 +74,11 @@ class NotesRepository(
 
     fun encodeImages(items: List<ImageAttachment>): String = json.encodeToString(items)
 
+    fun decodeCollaborators(jsonStr: String): List<String> =
+        runCatching { json.decodeFromString<List<String>>(jsonStr) }.getOrDefault(emptyList())
+
+    fun encodeCollaborators(items: List<String>): String = json.encodeToString(items)
+
     fun decodePoints(jsonStr: String): List<StrokePoint> =
         runCatching { json.decodeFromString<List<StrokePoint>>(jsonStr) }.getOrDefault(emptyList())
 
@@ -314,7 +319,10 @@ class NotesRepository(
             createdAt = note.createdAt,
             updatedAt = note.updatedAt,
             syncVersion = note.syncVersion,
-            deviceId = note.deviceId
+            deviceId = note.deviceId,
+            collaborators = decodeCollaborators(note.collaboratorsJson),
+            isSharedLive = note.isSharedLive,
+            lastEditedBy = note.lastEditedBy
         )
     }
 
@@ -354,7 +362,10 @@ class NotesRepository(
             driveFileId = driveFileId ?: existing?.driveFileId,
             syncStatus = if (driveFileId != null) SyncStatus.SYNCED.name else SyncStatus.LOCAL_ONLY.name,
             isDirty = false,
-            deviceId = bundle.deviceId
+            deviceId = bundle.deviceId,
+            collaboratorsJson = encodeCollaborators(bundle.collaborators),
+            isSharedLive = bundle.isSharedLive || bundle.collaborators.isNotEmpty(),
+            lastEditedBy = bundle.lastEditedBy
         )
         db.noteDao().upsert(entity)
 

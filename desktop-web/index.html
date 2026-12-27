@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#2563EB" />
   <link rel="stylesheet" href="./styles.css" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" async defer></script>
 </head>
 <body>
   <div class="app-shell">
@@ -29,7 +30,13 @@
       <div class="list-header">
         <div class="list-title-row">
           <h2 id="listHeading">كل الملاحظات</h2>
-          <button class="btn primary" id="newNoteBtn">+ جديد</button>
+          <div style="display:flex;gap:5px;">
+            <label class="btn" title="استيراد .qnote أو PowerPoint .pptx" style="cursor:pointer;padding:6px 8px;">
+              📂
+              <input type="file" id="importAnyInput" accept=".qnote,.pptx,.json" style="display:none;" />
+            </label>
+            <button class="btn primary" id="newNoteBtn">+ جديد</button>
+          </div>
         </div>
         <input class="search-input" id="searchInput" type="search" placeholder="ابحث في الملاحظات والوسوم..." />
       </div>
@@ -41,6 +48,9 @@
       <div class="open-tabs-bar" id="openTabsBar"></div>
       <header class="editor-topbar">
         <input class="title-input" id="noteTitle" placeholder="عنوان الملاحظة..." />
+        <button class="btn" id="geminiQuickBtn" title="Google Gemini AI" style="color:#4285F4;font-weight:700;">✦ Gemini</button>
+        <button class="btn" id="liveShareBtn" title="مشاركة لايف (.qnote)">👥 لايف</button>
+        <button class="btn" id="shareExportBtn" title="مشاركة / تصدير (.qnote / PDF / Word)">↗ تصدير</button>
         <button class="btn" id="pinBtn" title="تثبيت">📌</button>
         <button class="btn" id="favBtn" title="مفضلة">♡</button>
         <select class="btn" id="templateSelect" title="قالب الورق">
@@ -49,9 +59,9 @@
           <option value="GRID">مربعات</option>
           <option value="DOTTED">منقط</option>
         </select>
-        <input type="color" id="paperColorPicker" value="#FFFFFF" title="لون الورق" style="width:32px;height:32px;border:0;background:transparent;cursor:pointer;" />
+        <input type="color" id="paperColorPicker" value="#FFFFFF" title="لون الورق" style="width:28px;height:28px;border:0;background:transparent;cursor:pointer;" />
         <button class="btn" id="addPageTopBtn" title="إضافة صفحة">＋ صفحة</button>
-        <button class="btn" id="syncBtn" title="مزامنة Google Drive">☁️ مزامنة</button>
+        <button class="btn" id="syncBtn" title="مزامنة Google Drive">☁️</button>
         <button class="btn danger" id="trashBtn" title="حذف للسلة">🗑</button>
       </header>
 
@@ -59,7 +69,13 @@
         <button class="tab-btn active" data-tab="page" id="tabPage">📄 الصفحات (نص + قلم)</button>
         <button class="tab-btn" data-tab="checklist" id="tabChecklist">☑ المهام</button>
         <button class="tab-btn" data-tab="meetings" id="tabMeetings">🎙 الاجتماعات (Gemini)</button>
-        <span id="pageIndicator" style="margin-inline-start:auto;align-self:center;font-size:12px;color:var(--muted);font-weight:600;padding-inline:8px;">1 / 1</span>
+        <span id="liveStatusPill" style="margin-inline-start:auto;align-self:center;font-size:11.5px;color:#10b981;font-weight:600;padding-inline:8px;"></span>
+        <div class="zoom-pill" id="zoomPill" title="تكبير/تصغير الملاحظة (قرص بإصبعين أو Ctrl + Scroll)">
+          <button type="button" class="zoom-btn" id="zoomOutBtn" aria-label="Zoom out">−</button>
+          <button type="button" class="zoom-val" id="zoomResetBtn" title="إعادة ضبط 100%">100%</button>
+          <button type="button" class="zoom-btn" id="zoomInBtn" aria-label="Zoom in">＋</button>
+        </div>
+        <span id="pageIndicator" style="align-self:center;font-size:12px;color:var(--muted);font-weight:600;padding-inline:8px;">1 / 1</span>
       </div>
 
       <div class="rec-bar" id="liveRecBar" style="display:none;">
@@ -115,21 +131,67 @@
       <div id="viewMeetings" class="panel-body" style="display:none;">
         <div class="card" style="display:flex;flex-direction:column;gap:10px;">
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-            <strong id="meetingsTitle">تسجيلات الاجتماعات (Google Gemini)</strong>
-            <div style="display:flex;gap:8px;align-items:center;">
+            <strong id="meetingsTitle">✦ تسجيلات الاجتماعات (Google Gemini)</strong>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
               <select class="btn" id="meetingLangSelect">
                 <option value="AUTO">تلقائي (عربي + إنجليزي)</option>
                 <option value="ARABIC">عربي</option>
                 <option value="ENGLISH">English</option>
               </select>
+              <label class="btn" style="cursor:pointer;">
+                📁 استيراد صوت
+                <input type="file" id="importAudioInput" accept="audio/*" style="display:none;" />
+              </label>
               <button class="btn primary" id="recInTabBtn">🎙 بدء التسجيل</button>
             </div>
           </div>
-          <small style="color:var(--muted);" id="geminiHint">أضف مفتاح Google Gemini API من الإعدادات لتحويل الاجتماعات لنص + ملخص + مهام.</small>
+          <button class="btn" id="geminiBannerBtn" style="justify-content:flex-start;color:#4285F4;font-weight:600;">
+            ✦ اضغط هنا لإضافة أو اختبار مفتاح Google Gemini API لتفريغ الاجتماعات
+          </button>
         </div>
         <div id="recordingsList" style="display:flex;flex-direction:column;gap:10px;"></div>
       </div>
     </main>
+  </div>
+
+  <!-- Share / Export Modal (.qnote / PDF / Word / Text) -->
+  <div class="modal-backdrop" id="shareModal">
+    <div class="modal">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h2 style="margin:0;">↗ مشاركة وتصدير الملاحظة</h2>
+        <button class="btn" id="closeShareBtn">✕</button>
+      </div>
+      <button class="btn primary" id="exportQnoteBtn" style="justify-content:flex-start;padding:12px;">
+        📄 تصدير بصيغة قلم نوتس (.qnote) — نفس الشكل والرسومات لأي جهاز فيه نفس البرنامج
+      </button>
+      <button class="btn" id="exportWordBtn" style="justify-content:flex-start;padding:12px;">
+        📝 تصدير مستند Word (.docx / .doc) — يفتح في Microsoft Word و Docs و Pages
+      </button>
+      <button class="btn" id="exportPdfBtn" style="justify-content:flex-start;padding:12px;">
+        📕 تصدير / طباعة PDF
+      </button>
+      <button class="btn" id="copyPlainTextBtn" style="justify-content:flex-start;padding:12px;">
+        📋 نسخ نص عادي لبرامج النوتس التانية (Samsung Notes / Keep / WhatsApp)
+      </button>
+    </div>
+  </div>
+
+  <!-- Live Collaboration Modal -->
+  <div class="modal-backdrop" id="liveCollabModal">
+    <div class="modal">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <h2 style="margin:0;">👥 مشاركة لايف (.qnote)</h2>
+        <button class="btn" id="closeLiveBtn">✕</button>
+      </div>
+      <small style="color:var(--muted);">
+        ● أضف إيميل أي شخص عنده نفس البرنامج (Google Account) وهتتشاركوا الملاحظة لايف (دمج تلقائي للرسومات والمهام والنص كل 5 ثواني عبر Google Drive).
+      </small>
+      <div style="display:flex;gap:8px;">
+        <input class="search-input" id="collabEmailInput" placeholder="friend@gmail.com" type="email" />
+        <button class="btn primary" id="inviteCollabBtn">إضافة ومشاركة</button>
+      </div>
+      <div id="collabList" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+    </div>
   </div>
 
   <!-- Settings & Sync Modal -->
@@ -166,8 +228,13 @@
         <label>Gemini Model</label>
         <select id="geminiModelSelect">
           <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+          <option value="gemini-2.0-flash">gemini-2.0-flash</option>
           <option value="gemini-2.5-pro">gemini-2.5-pro</option>
         </select>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <button class="btn primary" id="testGeminiKeyBtn">✦ حفظ واختبار Gemini API</button>
+        <small id="geminiTestStatus" style="color:var(--muted);"></small>
       </div>
 
       <div class="divider"></div>

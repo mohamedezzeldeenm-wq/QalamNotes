@@ -67,6 +67,29 @@
                 <data android:mimeType="application/pdf" />
             </intent-filter>
 
+            <!-- Allow opening PowerPoint (.pptx) directly (auto-converts to PDF) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+            </intent-filter>
+
+            <!-- Allow opening shared .qnote files directly inside QalamNotes -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+                <data android:scheme="content" />
+                <data android:pathPattern=".*\\.qnote" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+                <data android:scheme="file" />
+                <data android:pathPattern=".*\\.qnote" />
+            </intent-filter>
+
             <!-- Allow sharing text or images into QalamNotes -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

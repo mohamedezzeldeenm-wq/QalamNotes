@@ -89,6 +89,7 @@ fun AudioRecorderView(
     onRecordingsChanged: (List<AudioAttachment>) -> Unit,
     onInsertTranscriptToNote: (String) -> Unit,
     onAddActionItemsToChecklist: (List<String>) -> Unit,
+    onOpenGeminiSetup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val s = LocalStrings.current
@@ -110,6 +111,38 @@ fun AudioRecorderView(
     var selectedLang by remember(defaultLanguageHint) { mutableStateOf(defaultLanguageHint) }
     var transcribingId by remember { mutableStateOf<String?>(null) }
     var lastActionItemsById by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    var errorById by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var modelUsedById by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    val audioFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
+                val ext = when {
+                    mime.contains("mp3") || mime.contains("mpeg") -> "mp3"
+                    mime.contains("wav") -> "wav"
+                    mime.contains("ogg") -> "ogg"
+                    mime.contains("webm") -> "webm"
+                    mime.contains("aac") -> "aac"
+                    else -> "m4a"
+                }
+                val file = fileManager.copyUriToMedia(uri, ext)
+                if (file != null) {
+                    val newRec = AudioAttachment(
+                        id = UUID.randomUUID().toString(),
+                        filePath = file.absolutePath,
+                        title = "${s.recordMeeting} #${recordings.size + 1}",
+                        durationMs = 0L,
+                        languageHint = selectedLang.name
+                    )
+                    onRecordingsChanged(recordings + newRec)
+                    Toast.makeText(context, s.saved, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     fun beginRecording() {
         val file = fileManager.createAudioFile()
@@ -158,11 +191,15 @@ fun AudioRecorderView(
 
     fun runGemini(rec: AudioAttachment, includeSummary: Boolean) {
         if (geminiApiKey.isBlank()) {
-            Toast.makeText(context, s.geminiKeyMissingHint, Toast.LENGTH_LONG).show()
+            onOpenGeminiSetup()
             return
         }
         val file = File(rec.filePath)
-        if (!file.exists()) return
+        if (!file.exists()) {
+            errorById = errorById + (rec.id to "Audio file missing on device")
+            return
+        }
+        errorById = errorById - rec.id
         transcribingId = rec.id
         scope.launch {
             when (val res = geminiClient.transcribeMeeting(
@@ -184,12 +221,19 @@ fun AudioRecorderView(
                         } else it
                     }
                     onRecordingsChanged(updated)
+                    if (data.modelUsed.isNotBlank()) {
+                        modelUsedById = modelUsedById + (rec.id to data.modelUsed)
+                    }
                     if (data.actionItems.isNotEmpty()) {
                         lastActionItemsById = lastActionItemsById + (rec.id to data.actionItems)
                     }
                 }
                 is GeminiResult.Error -> {
-                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                    if (res.isMissingKey) {
+                        onOpenGeminiSetup()
+                    } else {
+                        errorById = errorById + (rec.id to res.message)
+                    }
                 }
             }
             transcribingId = null
@@ -305,8 +349,14 @@ fun AudioRecorderView(
                             shape = RoundedCornerShape(16.dp)
                         ) {
                             Icon(Icons.Rounded.Mic, null)
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(s.recordAudio)
+                        }
+                        OutlinedButton(
+                            onClick = { audioFilePicker.launch(arrayOf("audio/*")) },
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Text(if (s.isRtl) "استيراد صوت" else "Import audio")
                         }
                     } else {
                         Surface(
@@ -378,16 +428,33 @@ fun AudioRecorderView(
             }
         }
 
-        if (geminiApiKey.isBlank()) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+        // Prominent clickable Gemini ✦ setup/status card
+        Surface(
+            onClick = onOpenGeminiSetup,
+            color = if (geminiApiKey.isBlank()) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    null,
+                    tint = androidx.compose.ui.graphics.Color(0xFF4285F4),
+                    modifier = Modifier.size(20.dp)
+                )
                 Text(
-                    s.geminiKeyMissingHint,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    text = if (geminiApiKey.isBlank()) {
+                        if (s.isRtl) "اضغط هنا لإضافة مفتاح Google Gemini API لتفريغ الاجتماعات" else "Tap to add your Google Gemini API Key"
+                    } else {
+                        if (s.isRtl) "Google Gemini جاهز ($geminiModel) — اضغط للتعديل أو الاختبار" else "Gemini ready ($geminiModel) — tap to edit/test"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -415,6 +482,8 @@ fun AudioRecorderView(
                     val isPlayingThis = playingId == rec.id
                     val isTranscribingThis = transcribingId == rec.id
                     val actions = lastActionItemsById[rec.id].orEmpty()
+                    val errMsg = errorById[rec.id]
+                    val usedModel = modelUsedById[rec.id]
 
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
@@ -568,6 +637,28 @@ fun AudioRecorderView(
                                         Text(s.transcribeAndSummarize, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
+                            }
+
+                            if (errMsg != null) {
+                                Surface(
+                                    onClick = onOpenGeminiSetup,
+                                    color = DangerRed.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "⚠ $errMsg",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = DangerRed,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            } else if (!usedModel.isNullOrBlank()) {
+                                Text(
+                                    text = "✦ Transcribed with $usedModel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
 
                             // Summary card

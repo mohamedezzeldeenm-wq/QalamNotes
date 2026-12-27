@@ -37,11 +37,34 @@ class FileManager(private val context: Context) {
     fun createAudioFile(): File = File(mediaDir, "rec_${System.currentTimeMillis()}.m4a")
 
     fun createExportPdfFile(title: String): File {
-        val safeName = title.replace(Regex("[^a-zA-Z0-9\\u0600-\\u06FF_-]"), "_")
-            .take(40)
-            .ifBlank { "QalamNote" }
+        val safeName = safeBaseName(title)
         return File(exportsDir, "${safeName}_${System.currentTimeMillis()}.pdf")
     }
+
+    fun createExportQnoteFile(title: String): File {
+        val safeName = safeBaseName(title)
+        return File(exportsDir, "${safeName}.qnote")
+    }
+
+    fun createExportDocxFile(title: String): File {
+        val safeName = safeBaseName(title)
+        return File(exportsDir, "${safeName}_${System.currentTimeMillis()}.docx")
+    }
+
+    fun copyUriToPptx(uri: Uri): File? {
+        return runCatching {
+            val file = File(pdfDir, "pptx_${UUID.randomUUID()}.pptx")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                file.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            file
+        }.getOrNull()
+    }
+
+    private fun safeBaseName(title: String): String =
+        title.replace(Regex("[^a-zA-Z0-9\\u0600-\\u06FF_-]"), "_")
+            .take(40)
+            .ifBlank { "QalamNote" }
 
     fun createBackupZipFile(): File =
         File(backupsDir, "QalamNotes_Backup_${System.currentTimeMillis()}.zip")
