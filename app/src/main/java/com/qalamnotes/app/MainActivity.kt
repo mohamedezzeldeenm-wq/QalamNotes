@@ -124,7 +124,13 @@ class MainActivity : FragmentActivity() {
                                 app = app,
                                 noteId = noteId,
                                 initialTabName = tab,
-                                onBack = { navController.popBackStack() }
+                                onBack = { navController.popBackStack() },
+                                onSwitchNote = { targetId ->
+                                    navController.navigate("editor/$targetId/PAGE") {
+                                        popUpTo("home") { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                }
                             )
                         }
 

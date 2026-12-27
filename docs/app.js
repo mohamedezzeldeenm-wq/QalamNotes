@@ -50,6 +50,7 @@
 
   let filter = { mode: "ALL", folderId: null };
   let activeNoteId = state.notes[0]?.id || null;
+  let openTabIds = activeNoteId ? [activeNoteId] : [];
   let activeTab = "page";
   let inputMode = "TEXT";
   let activePenTool = "FOUNTAIN";
@@ -258,12 +259,67 @@
 
     list.querySelectorAll(".note-card").forEach((card) => {
       card.onclick = () => {
-        activeNoteId = card.dataset.id;
-        strokeUndoStack = [];
-        autoAppendGuardCount = 0;
-        renderAll();
+        openNoteInTab(card.dataset.id);
       };
     });
+  };
+
+  const openNoteInTab = (id) => {
+    if (!id) return;
+    if (!openTabIds.includes(id)) {
+      if (openTabIds.length >= 12) openTabIds.shift();
+      openTabIds.push(id);
+    }
+    activeNoteId = id;
+    strokeUndoStack = [];
+    autoAppendGuardCount = 0;
+    renderAll();
+  };
+
+  const closeOpenTab = (id) => {
+    const idx = openTabIds.indexOf(id);
+    if (idx === -1) return;
+    openTabIds = openTabIds.filter((x) => x !== id);
+    if (activeNoteId === id) {
+      activeNoteId = openTabIds.length ? openTabIds[Math.min(idx, openTabIds.length - 1)] : null;
+    }
+    renderAll();
+  };
+
+  const renderOpenTabsBar = () => {
+    const bar = $("openTabsBar");
+    if (!bar) return;
+    const ar = prefs.lang === "ar";
+    // Prune any deleted/missing IDs
+    openTabIds = openTabIds.filter((id) => state.notes.some((n) => n.id === id));
+    if (activeNoteId && !openTabIds.includes(activeNoteId)) openTabIds.push(activeNoteId);
+
+    bar.innerHTML = openTabIds.map((id) => {
+      const n = state.notes.find((x) => x.id === id);
+      const label = n?.title?.trim() || (ar ? "بدون عنوان" : "Untitled");
+      const dot = n?.paperColorHex || "#2563EB";
+      return `
+        <div class="open-tab ${id === activeNoteId ? "active" : ""}" data-tab-note="${id}" title="${escapeHtml(label)}">
+          <span class="tab-dot" style="background:${dot};"></span>
+          <span class="tab-label">${escapeHtml(label)}</span>
+          <button class="tab-close" data-close-tab="${id}" title="${ar ? "إغلاق" : "Close"}">×</button>
+        </div>
+      `;
+    }).join("") + `<button class="new-tab-btn" id="newTabBtn" title="${ar ? "ملاحظة جديدة في تاب" : "New note tab"}">＋</button>`;
+
+    bar.querySelectorAll("[data-tab-note]").forEach((el) => {
+      el.onclick = (e) => {
+        if (e.target.closest("[data-close-tab]")) return;
+        openNoteInTab(el.dataset.tabNote);
+      };
+    });
+    bar.querySelectorAll("[data-close-tab]").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        closeOpenTab(btn.dataset.closeTab);
+      };
+    });
+    $("newTabBtn").onclick = () => $("newNoteBtn").click();
   };
 
   const renderEditor = () => {
@@ -808,7 +864,7 @@
   };
 
   const escapeHtml = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const renderAll = () => { applyThemeAndLang(); renderSidebar(); renderNotesList(); renderEditor(); };
+  const renderAll = () => { applyThemeAndLang(); renderSidebar(); renderNotesList(); renderOpenTabsBar(); renderEditor(); };
 
   // --- Wire UI events ---
   $("newNoteBtn").onclick = () => {
@@ -821,12 +877,11 @@
       createdAt: nowMs(), updatedAt: nowMs(), syncVersion: 1, deviceId: prefs.deviceId,
       isDirty: true, driveFileId: null
     };
-    state.notes.unshift(n); activeNoteId = n.id; autoAppendGuardCount = 0;
-    saveState(); switchTab("page"); renderAll();
+    state.notes.unshift(n); saveState(); switchTab("page"); openNoteInTab(n.id);
   };
   $("addPageTopBtn").onclick = () => appendNewPage(true);
   $("searchInput").oninput = renderNotesList;
-  $("noteTitle").oninput = (e) => { const n = activeNote(); if (n) { n.title = e.target.value; markDirty(n); renderNotesList(); } };
+  $("noteTitle").oninput = (e) => { const n = activeNote(); if (n) { n.title = e.target.value; markDirty(n); renderNotesList(); renderOpenTabsBar(); } };
   $("templateSelect").onchange = (e) => { const n = activeNote(); if (n) { n.pageTemplate = e.target.value; markDirty(n); renderEditor(); } };
   $("paperColorPicker").oninput = (e) => { const n = activeNote(); if (n) { n.paperColorHex = e.target.value; markDirty(n); renderEditor(); } };
   $("pinBtn").onclick = () => { const n = activeNote(); if (n) { n.isPinned = !n.isPinned; markDirty(n); renderAll(); } };

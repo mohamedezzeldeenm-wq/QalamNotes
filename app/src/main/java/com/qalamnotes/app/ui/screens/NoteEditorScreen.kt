@@ -104,6 +104,7 @@ import com.qalamnotes.app.ui.components.DrawingCanvasView
 import com.qalamnotes.app.ui.components.ManageTagsDialog
 import com.qalamnotes.app.ui.components.MoveToFolderDialog
 import com.qalamnotes.app.ui.components.NoteInfoDialog
+import com.qalamnotes.app.ui.components.NoteTabsBar
 import com.qalamnotes.app.ui.components.OcrResultDialog
 import com.qalamnotes.app.ui.components.PinLockDialog
 import com.qalamnotes.app.ui.components.TemplateAndPaperDialog
@@ -120,6 +121,7 @@ fun NoteEditorScreen(
     noteId: String,
     initialTabName: String,
     onBack: () -> Unit,
+    onSwitchNote: (String) -> Unit = {},
     showBackButton: Boolean = true,
     onToggleExpand: (() -> Unit)? = null,
     isExpanded: Boolean = false
@@ -127,6 +129,14 @@ fun NoteEditorScreen(
     val s = LocalStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val allNotes by app.repository.allNotes.collectAsState(initial = emptyList())
+    val openTabIds by app.openTabsManager.openTabIds.collectAsState()
+    val notesById = remember(allNotes) { allNotes.associateBy { it.id } }
+
+    LaunchedEffect(noteId) {
+        app.openTabsManager.openNote(noteId)
+    }
 
     val folders by app.repository.allFolders.collectAsState(initial = emptyList())
     val allTags by app.repository.allTags.collectAsState(initial = emptyList())
@@ -607,6 +617,36 @@ fun NoteEditorScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            // Browser-style open note tabs strip across the top
+            if (openTabIds.isNotEmpty()) {
+                NoteTabsBar(
+                    openTabIds = openTabIds,
+                    activeNoteId = noteId,
+                    notesById = notesById,
+                    onSelectTab = { targetId ->
+                        if (targetId != noteId) {
+                            persistCurrentState()
+                            onSwitchNote(targetId)
+                        }
+                    },
+                    onCloseTab = { closingId ->
+                        if (closingId == noteId) persistCurrentState()
+                        val nextId = app.openTabsManager.closeTab(closingId)
+                        if (closingId == noteId) {
+                            if (nextId != null) onSwitchNote(nextId) else onBack()
+                        }
+                    },
+                    onNewTab = {
+                        persistCurrentState()
+                        scope.launch {
+                            val created = app.repository.createNote()
+                            app.openTabsManager.openNote(created.id)
+                            onSwitchNote(created.id)
+                        }
+                    }
+                )
+            }
+
             // Clean 4-tab bar: Unified Page (Text + Ink together!) | Tasks | Meetings/Audio | PDF
             ScrollableTabRow(
                 selectedTabIndex = activeTab.ordinal,

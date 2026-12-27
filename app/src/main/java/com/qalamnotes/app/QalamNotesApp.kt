@@ -3,6 +3,7 @@ package com.qalamnotes.app
 import android.app.Application
 import com.qalamnotes.app.core.security.LockManager
 import com.qalamnotes.app.core.storage.FileManager
+import com.qalamnotes.app.core.storage.OpenTabsManager
 import com.qalamnotes.app.core.storage.PreferencesManager
 import com.qalamnotes.app.data.local.AppDatabase
 import com.qalamnotes.app.data.repository.NotesRepository
@@ -39,6 +40,8 @@ class QalamNotesApp : Application() {
         private set
     lateinit var geminiClient: GeminiClient
         private set
+    lateinit var openTabsManager: OpenTabsManager
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -54,6 +57,7 @@ class QalamNotesApp : Application() {
         backupManager = LocalBackupManager(this, repository, fileManager, prefs)
         audioEngine = AudioEngine(this)
         geminiClient = GeminiClient()
+        openTabsManager = OpenTabsManager()
 
         appScope.launch {
             repository.seedInitialDataIfNeeded()

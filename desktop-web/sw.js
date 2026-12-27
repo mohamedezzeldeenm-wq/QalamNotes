@@ -1,4 +1,4 @@
-const CACHE = "qalamnotes-desktop-v1.3";
+const CACHE = "qalamnotes-desktop-v1.4";
 const ASSETS = ["./", "./index.html", "./styles.css", "./app.js", "./icon.svg", "./manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {

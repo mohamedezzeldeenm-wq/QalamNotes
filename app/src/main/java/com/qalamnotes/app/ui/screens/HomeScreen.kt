@@ -148,6 +148,7 @@ fun HomeScreen(
     var pendingLockedNote by remember { mutableStateOf<NoteEntity?>(null) }
 
     fun openNoteSmart(noteId: String, tab: String) {
+        app.openTabsManager.openNote(noteId)
         if (isTabletExpanded) {
             activePaneNoteId = noteId
             activePaneTab = tab
@@ -668,6 +669,11 @@ fun HomeScreen(
                         onBack = {
                             tabletEditorFullscreen = false
                             activePaneNoteId = null
+                        },
+                        onSwitchNote = { targetId ->
+                            app.openTabsManager.openNote(targetId)
+                            activePaneNoteId = targetId
+                            activePaneTab = "PAGE"
                         },
                         showBackButton = false,
                         isExpanded = tabletEditorFullscreen,
