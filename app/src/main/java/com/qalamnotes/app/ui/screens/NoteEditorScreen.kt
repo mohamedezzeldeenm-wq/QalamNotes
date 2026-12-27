@@ -152,7 +152,9 @@ fun NoteEditorScreen(
     var pageCount by remember { mutableIntStateOf(1) }
     var currentPage by remember { mutableIntStateOf(0) }
     var pageStrokes by remember { mutableStateOf<List<DrawingStroke>>(emptyList()) }
+    var strokesByPage by remember { mutableStateOf<Map<Int, List<DrawingStroke>>>(emptyMap()) }
     var pdfBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pdfBitmapsByPage by remember { mutableStateOf<Map<Int, Bitmap>>(emptyMap()) }
     var saveIndicator by remember { mutableStateOf("") }
 
     // Unified live meeting recording state (so user can record while typing & drawing on the same page!)
@@ -241,7 +243,7 @@ fun NoteEditorScreen(
         }
     }
 
-    // Initial load
+    // Initial load (loads ALL strokes grouped by page for smooth continuous stacked scrolling!)
     LaunchedEffect(noteId) {
         val loaded = app.repository.getNoteById(noteId) ?: return@LaunchedEffect
         note = loaded
@@ -254,18 +256,35 @@ fun NoteEditorScreen(
         pageTemplate = runCatching { PageTemplate.valueOf(loaded.pageTemplate) }
             .getOrDefault(PageTemplate.LINED)
         paperColorHex = loaded.paperColorHex
-        pageCount = loaded.pageCount.coerceAtLeast(1)
+        val allStrokes = app.repository.loadAllStrokesForNote(noteId)
+        val grouped = allStrokes.groupBy { it.pageIndex }
+        val maxStrokePage = (allStrokes.maxOfOrNull { it.pageIndex } ?: 0) + 1
+        pageCount = maxOf(loaded.pageCount, maxStrokePage, 1)
         currentPage = 0
-        pageStrokes = app.repository.loadStrokesForPage(noteId, 0)
+        strokesByPage = grouped
+        pageStrokes = grouped[0].orEmpty()
         saveIndicator = s.saved
     }
 
+    // Lazily cache PDF pages around the visible page for fast scrolling & low memory
     LaunchedEffect(noteId, currentPage, note?.pdfPath) {
-        pageStrokes = app.repository.loadStrokesForPage(noteId, currentPage)
+        pageStrokes = strokesByPage[currentPage].orEmpty()
         val path = note?.pdfPath
-        pdfBitmap = if (!path.isNullOrBlank()) {
-            PdfEngine.renderPdfPage(File(path), currentPage, 1200)
-        } else null
+        if (!path.isNullOrBlank()) {
+            val file = File(path)
+            val updated = pdfBitmapsByPage.toMutableMap()
+            val window = (maxOf(0, currentPage - 1)..minOf(pageCount - 1, currentPage + 1))
+            window.forEach { pIdx ->
+                if (!updated.containsKey(pIdx)) {
+                    PdfEngine.renderPdfPage(file, pIdx, 1100)?.let { updated[pIdx] = it }
+                }
+            }
+            pdfBitmapsByPage = updated
+            pdfBitmap = updated[currentPage]
+        } else {
+            pdfBitmapsByPage = emptyMap()
+            pdfBitmap = null
+        }
     }
 
     fun persistCurrentState() {
@@ -672,17 +691,26 @@ fun NoteEditorScreen(
             Box(modifier = Modifier.weight(1f)) {
                 when (activeTab) {
                     EditorTab.PAGE -> UnifiedNotePageView(
+                        pageCount = pageCount,
+                        strokesByPage = strokesByPage,
+                        pdfBitmapsByPage = pdfBitmapsByPage,
+                        isPdfAttached = !note?.pdfPath.isNullOrBlank(),
                         bodyText = bodyText,
                         formatState = formatState,
                         images = images,
-                        strokes = pageStrokes,
                         template = pageTemplate,
                         paperColorHex = paperColorHex,
                         stylusOnly = stylusOnly,
-                        backgroundBitmap = pdfBitmap,
                         isRecordingMeeting = isRecordingMeeting,
                         isRecordingPaused = isRecordingPaused,
                         recordingElapsedMs = recordingElapsedMs,
+                        onVisiblePageChanged = { visibleIdx -> currentPage = visibleIdx },
+                        onAddPageAuto = {
+                            if (note?.pdfPath.isNullOrBlank()) {
+                                pageCount++
+                                persistCurrentState()
+                            }
+                        },
                         onStartOrToggleMeetingRecord = {
                             if (isRecordingMeeting) {
                                 finishMeetingRecording()
@@ -728,10 +756,11 @@ fun NoteEditorScreen(
                             }
                         },
                         onQuickChecklist = { activeTab = EditorTab.CHECKLIST },
-                        onStrokesChanged = { updated ->
-                            pageStrokes = updated
+                        onPageStrokesChanged = { pIdx, updated ->
+                            strokesByPage = strokesByPage + (pIdx to updated)
+                            if (pIdx == currentPage) pageStrokes = updated
                             scope.launch {
-                                app.repository.replaceStrokesForPage(noteId, currentPage, updated)
+                                app.repository.replaceStrokesForPage(noteId, pIdx, updated)
                             }
                         },
                         onOcrStrokesRequest = { subset -> runOcrOnStrokes(subset) }
@@ -806,6 +835,7 @@ fun NoteEditorScreen(
                                 backgroundBitmap = pdfBitmap,
                                 onStrokesChanged = { updated ->
                                     pageStrokes = updated
+                                    strokesByPage = strokesByPage + (currentPage to updated)
                                     scope.launch {
                                         app.repository.replaceStrokesForPage(noteId, currentPage, updated)
                                     }

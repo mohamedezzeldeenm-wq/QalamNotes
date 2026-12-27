@@ -1,4 +1,5 @@
-/* QalamNotes Desktop / MacBook Companion App (v1.2.0)
+/* QalamNotes Desktop / MacBook Companion App (v1.3.0)
+ * Continuous vertically stacked pages + unified text & stylus ink + Gemini meetings + Google Drive sync.
  * 100% compatible with Android QalamNotes JSON schema & Google Drive QalamNotes_Sync folder.
  */
 (() => {
@@ -31,15 +32,15 @@
       {
         id: uid(),
         title: "أهلاً بك في قلم نوتس للكمبيوتر والماك ✍️",
-        bodyText: "هذه النسخة تعمل على MacBook و Windows و Linux وتستخدم نفس صيغة بيانات تطبيق أندرويد (Google Drive QalamNotes_Sync).\n\n• اكتب نصاً وبالقلم على نفس الصفحة الواحدة (⌨ نص / ✒ قلم)\n• سجّل اجتماعاتك وحوّلها لنص وملخص ومهام عبر Google Gemini (عربي وإنجليزي)\n• اربط Google Drive لمزامنة ملاحظاتك تلقائياً بين الموبايل والتابلت والماك بوك!",
+        bodyText: "هذه النسخة تعمل على MacBook و Windows و Linux وتستخدم نفس صيغة بيانات تطبيق أندرويد (Google Drive QalamNotes_Sync).\n\n• صفحات متتابعة رأسياً تحت بعضها: اسحب لفوق أو اكتب لآخر الصفحة وتظهر الصفحة التالية أوتوماتيك!\n• اكتب نصاً وبالقلم على نفس الصفحة الواحدة (⌨ نص / ✒ قلم)\n• سجّل اجتماعاتك وحوّلها لنص وملخص ومهام عبر Google Gemini (عربي وإنجليزي)\n• اربط Google Drive لمزامنة ملاحظاتك تلقائياً بين الموبايل والتابلت والماك بوك!",
         checklist: [
           { id: uid(), text: "إضافة مفتاح Google Gemini API من الإعدادات", isChecked: false, indentLevel: 0 },
-          { id: uid(), text: "تجربة الكتابة النصية والرسم على نفس الصفحة", isChecked: false, indentLevel: 0 }
+          { id: uid(), text: "تجربة الكتابة والسحب لتظهر الصفحة التالية تلقائياً", isChecked: false, indentLevel: 0 }
         ],
         folderId: "f-work",
         tagNames: ["دليل"],
         isPinned: true, isFavorite: true, isLocked: false, isArchived: false, isDeleted: false,
-        pageTemplate: "LINED", paperColorHex: "#FCF7EE", pageCount: 1, ocrText: "",
+        pageTemplate: "LINED", paperColorHex: "#FCF7EE", pageCount: 2, ocrText: "",
         audioAttachments: [], imageAttachments: [], strokes: [],
         createdAt: nowMs(), updatedAt: nowMs(), syncVersion: 1, deviceId: prefs.deviceId,
         isDirty: true, driveFileId: null
@@ -55,21 +56,17 @@
   let activeInkColor = INK_COLORS[0];
   let activePenWidth = 5;
   let strokeUndoStack = [];
-  let isDrawing = false;
-  let currentPoints = [];
   let driveAccessToken = null;
   let mediaRecorder = null;
   let recordingChunks = [];
   let recordingStartMs = 0;
   let recordingTimer = null;
-  let sessionAudioBlobs = {}; // id -> Blob for immediate playback & Gemini transcription
+  let sessionAudioBlobs = {};
+  let autoAppendGuardCount = 0;
 
   const $ = (id) => document.getElementById(id);
 
-  const saveState = () => {
-    // Strip non-serializable fields automatically
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  };
+  const saveState = () => localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
 
   const toast = (msg) => {
@@ -88,10 +85,10 @@
     $("brandTitle").textContent = ar ? "قلم نوتس" : "QalamNotes";
     $("accountBadge").textContent = prefs.driveEmail || (ar ? "محفوظ محلياً" : "Saved locally");
     $("newNoteBtn").textContent = ar ? "+ جديد" : "+ New";
+    $("addPageTopBtn").textContent = ar ? "＋ صفحة" : "＋ Page";
     $("searchInput").placeholder = ar ? "ابحث في الملاحظات والوسوم..." : "Search notes & tags...";
     $("noteTitle").placeholder = ar ? "عنوان الملاحظة..." : "Note title...";
-    $("noteBody").placeholder = ar ? "اكتب ملاحظاتك هنا أو بدّل لوضع القلم للرسم على نفس الصفحة..." : "Type here or switch to Pen to draw on the same page...";
-    $("tabPage").textContent = ar ? "📄 الصفحة (نص + قلم)" : "📄 Page (Text + Pen)";
+    $("tabPage").textContent = ar ? "📄 الصفحات (نص + قلم)" : "📄 Pages (Text + Pen)";
     $("tabChecklist").textContent = ar ? "☑ المهام" : "☑ Tasks";
     $("tabMeetings").textContent = ar ? "🎙 الاجتماعات (Gemini)" : "🎙 Meetings (Gemini)";
     $("modeTextBtn").textContent = ar ? "⌨ نص" : "⌨ Text";
@@ -103,12 +100,57 @@
 
   const activeNote = () => state.notes.find((n) => n.id === activeNoteId) || null;
 
+  const ensurePageCount = (note) => {
+    const maxStrokeIdx = (note.strokes || []).reduce((m, s) => Math.max(m, s.pageIndex || 0), 0);
+    note.pageCount = Math.max(note.pageCount || 1, maxStrokeIdx + 1, 1);
+    return note.pageCount;
+  };
+
   const markDirty = (note) => {
     note.updatedAt = nowMs();
     note.syncVersion = (note.syncVersion || 0) + 1;
     note.isDirty = true;
     note.deviceId = prefs.deviceId;
     saveState();
+  };
+
+  const pageHasContent = (note, pageIndex) => {
+    if (pageIndex === 0 && (note.bodyText || "").trim().length > 0) return true;
+    return (note.strokes || []).some((s) => (s.pageIndex || 0) === pageIndex);
+  };
+
+  const appendNewPage = (scrollIntoView = false) => {
+    const n = activeNote();
+    if (!n) return;
+    ensurePageCount(n);
+    n.pageCount += 1;
+    markDirty(n);
+    renderStackedPages();
+    updatePageIndicator();
+    if (scrollIntoView) {
+      const sheets = document.querySelectorAll(".page-sheet");
+      sheets[sheets.length - 1]?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    toast(prefs.lang === "ar" ? `تمت إضافة صفحة ${n.pageCount}` : `Added page ${n.pageCount}`);
+  };
+
+  const updatePageIndicator = () => {
+    const n = activeNote();
+    if (!n) return;
+    const total = ensurePageCount(n);
+    const stage = $("unifiedStage");
+    const sheets = Array.from(document.querySelectorAll(".page-sheet"));
+    let current = 1;
+    if (sheets.length) {
+      const stRect = stage.getBoundingClientRect();
+      for (let i = 0; i < sheets.length; i++) {
+        const r = sheets[i].getBoundingClientRect();
+        if (r.top <= stRect.top + stRect.height * 0.45) {
+          current = i + 1;
+        }
+      }
+    }
+    $("pageIndicator").textContent = `${current} / ${total}`;
   };
 
   const renderSidebar = () => {
@@ -192,9 +234,11 @@
     list.innerHTML = items.map((n) => {
       const done = (n.checklist || []).filter((c) => c.isChecked).length;
       const tot = (n.checklist || []).length;
+      const pages = ensurePageCount(n);
       const badges = [
         n.isPinned ? "📌" : "",
         n.isFavorite ? "❤️" : "",
+        pages > 1 ? `📄${pages}` : "",
         (n.strokes || []).length ? "✒" : "",
         (n.audioAttachments || []).length ? "🎙" : "",
         tot ? `☑ ${done}/${tot}` : ""
@@ -216,6 +260,7 @@
       card.onclick = () => {
         activeNoteId = card.dataset.id;
         strokeUndoStack = [];
+        autoAppendGuardCount = 0;
         renderAll();
       };
     });
@@ -225,39 +270,105 @@
     const n = activeNote();
     if (!n) return;
     $("noteTitle").value = n.title || "";
-    $("noteBody").value = n.bodyText || "";
     $("templateSelect").value = n.pageTemplate || "LINED";
     $("paperColorPicker").value = n.paperColorHex || "#FFFFFF";
     $("pinBtn").classList.toggle("active", !!n.isPinned);
     $("favBtn").textContent = n.isFavorite ? "❤️" : "♡";
 
-    const paper = $("paperLayer");
-    paper.style.backgroundColor = n.paperColorHex || "#FFFFFF";
-    paper.className = "paper-layer " + (
-      n.pageTemplate === "GRID" ? "paper-grid" :
-      n.pageTemplate === "DOTTED" ? "paper-dotted" :
-      n.pageTemplate === "BLANK" ? "" : "paper-lined"
-    );
-
-    // Ensure dark/light legible text matching paper luminance
-    const hex = (n.paperColorHex || "#FFFFFF").replace("#", "");
-    const r = parseInt(hex.slice(0, 2), 16) || 255;
-    const g = parseInt(hex.slice(2, 4), 16) || 255;
-    const b = parseInt(hex.slice(4, 6), 16) || 255;
-    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    $("noteBody").style.color = lum < 0.4 ? "#F1F5F9" : "#0F172A";
-
-    resizeAndDrawCanvas();
+    renderStackedPages();
+    updatePageIndicator();
     renderChecklist();
     renderRecordings();
   };
 
-  const resizeAndDrawCanvas = () => {
-    const canvas = $("inkCanvas");
-    const layer = $("paperLayer");
+  const renderStackedPages = () => {
+    const n = activeNote();
+    const stack = $("pagesStack");
+    if (!n) { stack.innerHTML = ""; return; }
+    const total = ensurePageCount(n);
+    const ar = prefs.lang === "ar";
+    const templateClass = n.pageTemplate === "GRID" ? "paper-grid"
+      : n.pageTemplate === "DOTTED" ? "paper-dotted"
+      : n.pageTemplate === "BLANK" ? "" : "paper-lined";
+    const bgHex = n.paperColorHex || "#FFFFFF";
+    const hex = bgHex.replace("#", "");
+    const lum = (0.299 * (parseInt(hex.slice(0, 2), 16) || 255) +
+      0.587 * (parseInt(hex.slice(2, 4), 16) || 255) +
+      0.114 * (parseInt(hex.slice(4, 6), 16) || 255)) / 255;
+    const inkColor = lum < 0.4 ? "#F1F5F9" : "#0F172A";
+    const badgeStyle = lum < 0.4
+      ? "background:rgba(255,255,255,0.16);color:#F1F5F9;"
+      : "background:rgba(15,23,42,0.08);color:#334155;";
+
+    stack.innerHTML = "";
+
+    for (let p = 0; p < total; p++) {
+      const sheet = document.createElement("div");
+      sheet.className = `page-sheet ${templateClass}`;
+      sheet.dataset.pageIndex = String(p);
+      sheet.style.backgroundColor = bgHex;
+
+      if (p === 0) {
+        const ta = document.createElement("textarea");
+        ta.className = "text-layer";
+        ta.id = "noteBody";
+        ta.placeholder = ar
+          ? "اكتب ملاحظاتك هنا أو بدّل لوضع القلم للرسم على نفس الصفحة..."
+          : "Type here or switch to Pen to draw on the same page...";
+        ta.value = n.bodyText || "";
+        ta.style.color = inkColor;
+        ta.oninput = (e) => {
+          n.bodyText = e.target.value;
+          markDirty(n);
+          // Expand first page smoothly when typing long notes
+          const extra = Math.max(760, e.target.scrollHeight + 80);
+          sheet.style.minHeight = extra + "px";
+          redrawPageCanvas(canvas, p, n);
+        };
+        sheet.appendChild(ta);
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.className = `ink-canvas ${inputMode === "PEN" ? "drawing" : "pass-through"}`;
+      canvas.dataset.pageIndex = String(p);
+      bindCanvasEvents(canvas, p);
+      sheet.appendChild(canvas);
+
+      const badge = document.createElement("div");
+      badge.className = "page-badge";
+      badge.style.cssText = badgeStyle;
+      badge.textContent = `${p + 1} / ${total}`;
+      sheet.appendChild(badge);
+
+      stack.appendChild(sheet);
+      setTimeout(() => redrawPageCanvas(canvas, p, n), 0);
+    }
+
+    // Trailing dashed "Next page" card at the bottom of the vertical stack
+    const addCard = document.createElement("button");
+    addCard.className = "add-page-card";
+    addCard.type = "button";
+    addCard.textContent = ar ? `＋ إضافة صفحة جديدة (${total + 1})` : `＋ Add next page (${total + 1})`;
+    addCard.onclick = () => appendNewPage(true);
+    stack.appendChild(addCard);
+  };
+
+  const redrawAllCanvases = () => {
+    const n = activeNote();
+    if (!n) return;
+    document.querySelectorAll(".ink-canvas").forEach((canvas) => {
+      const pIdx = Number(canvas.dataset.pageIndex || 0);
+      canvas.className = `ink-canvas ${inputMode === "PEN" ? "drawing" : "pass-through"}`;
+      redrawPageCanvas(canvas, pIdx, n);
+    });
+  };
+
+  const redrawPageCanvas = (canvas, pageIndex, note) => {
+    const sheet = canvas.parentElement;
+    if (!sheet) return;
     const dpr = window.devicePixelRatio || 1;
-    const w = layer.scrollWidth || 800;
-    const h = Math.max(layer.scrollHeight || 760, $("noteBody").scrollHeight + 120);
+    const w = sheet.clientWidth || 800;
+    const h = sheet.scrollHeight || 760;
     canvas.style.width = w + "px";
     canvas.style.height = h + "px";
     canvas.width = Math.round(w * dpr);
@@ -266,9 +377,7 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
-    const n = activeNote();
-    const strokes = n?.strokes || [];
-    // Highlighters under regular ink (matches Android InkRenderer!)
+    const strokes = (note.strokes || []).filter((s) => (s.pageIndex || 0) === pageIndex);
     strokes.filter((s) => s.tool === "HIGHLIGHTER").forEach((s) => drawStroke(ctx, s));
     strokes.filter((s) => s.tool !== "HIGHLIGHTER").forEach((s) => drawStroke(ctx, s));
   };
@@ -298,13 +407,11 @@
     ctx.restore();
   };
 
-  const hexToArgbInt = (hex) => {
-    const clean = hex.replace("#", "");
-    return (0xFF000000 | parseInt(clean, 16)) >> 0;
-  };
+  const hexToArgbInt = (hex) => (0xFF000000 | parseInt(hex.replace("#", ""), 16)) >> 0;
 
-  const initInkCanvas = () => {
-    const canvas = $("inkCanvas");
+  const bindCanvasEvents = (canvas, pageIndex) => {
+    let drawing = false;
+    let pts = [];
     const getPt = (e) => {
       const rect = canvas.getBoundingClientRect();
       return { x: e.clientX - rect.left, y: e.clientY - rect.top, pressure: e.pressure || 0.5, tilt: 0, t: Date.now() };
@@ -313,59 +420,93 @@
       if (inputMode !== "PEN" && e.pointerType !== "pen") return;
       const n = activeNote();
       if (!n) return;
-      isDrawing = true;
+      drawing = true;
       canvas.setPointerCapture(e.pointerId);
       const pt = getPt(e);
       if (activePenTool === "ERASER_STROKE") {
         strokeUndoStack.push(JSON.stringify(n.strokes || []));
-        n.strokes = (n.strokes || []).filter((s) => !(s.points || []).some((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 22));
+        n.strokes = (n.strokes || []).filter((s) =>
+          (s.pageIndex || 0) !== pageIndex ||
+          !(s.points || []).some((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 22)
+        );
         markDirty(n);
-        resizeAndDrawCanvas();
+        redrawPageCanvas(canvas, pageIndex, n);
       } else {
-        currentPoints = [pt];
+        pts = [pt];
       }
     });
     canvas.addEventListener("pointermove", (e) => {
-      if (!isDrawing) return;
-      const pt = getPt(e);
+      if (!drawing) return;
       const n = activeNote();
       if (!n) return;
+      const pt = getPt(e);
       if (activePenTool === "ERASER_STROKE") {
-        n.strokes = (n.strokes || []).filter((s) => !(s.points || []).some((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 22));
-        resizeAndDrawCanvas();
+        n.strokes = (n.strokes || []).filter((s) =>
+          (s.pageIndex || 0) !== pageIndex ||
+          !(s.points || []).some((p) => Math.hypot(p.x - pt.x, p.y - pt.y) < 22)
+        );
+        redrawPageCanvas(canvas, pageIndex, n);
         return;
       }
-      currentPoints.push(pt);
-      const ctx = canvas.getContext("2d");
-      drawStroke(ctx, { tool: activePenTool, colorInt: hexToArgbInt(activeInkColor), width: activePenWidth, alpha: 1, points: currentPoints.slice(-3) });
+      pts.push(pt);
+      drawStroke(canvas.getContext("2d"), {
+        tool: activePenTool,
+        colorInt: hexToArgbInt(activeInkColor),
+        width: activePenWidth,
+        alpha: 1,
+        points: pts.slice(-3)
+      });
     });
     const finish = () => {
-      if (!isDrawing) return;
-      isDrawing = false;
+      if (!drawing) return;
+      drawing = false;
       const n = activeNote();
       if (!n) return;
-      if (activePenTool !== "ERASER_STROKE" && currentPoints.length > 0) {
+      if (activePenTool !== "ERASER_STROKE" && pts.length > 0) {
         strokeUndoStack.push(JSON.stringify(n.strokes || []));
+        const maxStrokeY = Math.max(...pts.map((p) => p.y));
+        const sheetH = canvas.parentElement?.scrollHeight || 760;
         n.strokes = n.strokes || [];
         n.strokes.push({
           id: uid(),
-          pageIndex: 0,
+          pageIndex,
           tool: activePenTool,
           colorInt: hexToArgbInt(activeInkColor),
           width: activePenTool === "HIGHLIGHTER" ? activePenWidth * 3.4 : activePenWidth,
           alpha: activePenTool === "HIGHLIGHTER" ? 0.4 : 1,
-          points: currentPoints,
+          points: pts,
           isShapeSnapped: false
         });
-        currentPoints = [];
+        pts = [];
         markDirty(n);
-        resizeAndDrawCanvas();
+        redrawPageCanvas(canvas, pageIndex, n);
+
+        // Automatically reveal the next page if user writes near the bottom edge of the last page!
+        if (pageIndex === ensurePageCount(n) - 1 && maxStrokeY > sheetH * 0.85) {
+          appendNewPage(false);
+        }
       } else if (activePenTool === "ERASER_STROKE") {
         markDirty(n);
       }
     };
     canvas.addEventListener("pointerup", finish);
     canvas.addEventListener("pointercancel", finish);
+  };
+
+  // Auto-append next page when scrolling past the end of the last non-empty page!
+  const initScrollAutoPagination = () => {
+    const stage = $("unifiedStage");
+    stage.addEventListener("scroll", () => {
+      updatePageIndicator();
+      const n = activeNote();
+      if (!n || activeTab !== "page") return;
+      const nearBottom = stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 24;
+      const total = ensurePageCount(n);
+      if (nearBottom && autoAppendGuardCount !== total && pageHasContent(n, total - 1)) {
+        autoAppendGuardCount = total;
+        appendNewPage(false);
+      }
+    }, { passive: true });
   };
 
   const renderChecklist = () => {
@@ -388,17 +529,13 @@
       cb.onchange = () => {
         const item = n.checklist.find((x) => x.id === cb.dataset.cid);
         if (item) item.isChecked = cb.checked;
-        markDirty(n);
-        renderChecklist();
-        renderNotesList();
+        markDirty(n); renderChecklist(); renderNotesList();
       };
     });
     box.querySelectorAll("[data-del]").forEach((b) => {
       b.onclick = () => {
         n.checklist = n.checklist.filter((x) => x.id !== b.dataset.del);
-        markDirty(n);
-        renderChecklist();
-        renderNotesList();
+        markDirty(n); renderChecklist(); renderNotesList();
       };
     });
   };
@@ -406,10 +543,7 @@
   // --- Meeting Recording + Google Gemini Arabic/English Transcription ---
   const toggleMeetingRecording = async () => {
     const ar = prefs.lang === "ar";
-    if (mediaRecorder) {
-      mediaRecorder.stop();
-      return;
-    }
+    if (mediaRecorder) { mediaRecorder.stop(); return; }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "audio/mp4";
@@ -425,7 +559,6 @@
         mediaRecorder = null;
         $("liveRecBar").style.display = "none";
         applyThemeAndLang();
-
         const n = activeNote();
         if (n && blob.size > 0) {
           const id = uid();
@@ -435,15 +568,11 @@
             id,
             filePath: `meeting_${id}.${mime.includes("webm") ? "webm" : "m4a"}`,
             title: `${ar ? "اجتماع" : "Meeting"} #${n.audioAttachments.length + 1}`,
-            durationMs: dur,
-            createdAt: nowMs(),
-            bookmarks: [],
-            transcript: "",
-            summary: "",
-            languageHint: prefs.meetingLang || "AUTO"
+            durationMs: dur, createdAt: nowMs(), bookmarks: [],
+            transcript: "", summary: "", languageHint: prefs.meetingLang || "AUTO"
           });
           markDirty(n);
-          toast(ar ? "تم حفظ تسجيل الاجتماع — يمكنك تفريغه عبر Gemini!" : "Meeting saved — ready to transcribe with Gemini!");
+          toast(ar ? "تم حفظ تسجيل الاجتماع — جاهز للتفريغ عبر Gemini!" : "Meeting saved — ready to transcribe!");
           switchTab("meetings");
           renderRecordings();
         }
@@ -453,9 +582,7 @@
       applyThemeAndLang();
       recordingTimer = setInterval(() => {
         const s = Math.floor((Date.now() - recordingStartMs) / 1000);
-        const mm = String(Math.floor(s / 60)).padStart(2, "0");
-        const ss = String(s % 60).padStart(2, "0");
-        $("liveRecLabel").textContent = `● ${ar ? "جارٍ تسجيل الاجتماع" : "Recording meeting"} ${mm}:${ss}`;
+        $("liveRecLabel").textContent = `● ${ar ? "جارٍ تسجيل الاجتماع" : "Recording meeting"} ${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
       }, 500);
     } catch (err) {
       toast((ar ? "يرجى السماح بصلاحية الميكروفون: " : "Microphone permission denied: ") + err.message);
@@ -478,10 +605,7 @@
       return;
     }
     const blob = sessionAudioBlobs[rec.id];
-    if (!blob) {
-      toast(ar ? "التسجيل الصوتي متاح للتفريغ أثناء الجلسة الحالية." : "Audio blob available during current session.");
-      return;
-    }
+    if (!blob) { toast(ar ? "التسجيل الصوتي متاح للتفريغ أثناء الجلسة الحالية." : "Audio blob available during current session."); return; }
     toast(ar ? "جارٍ تحويل الاجتماع لنص عبر Google Gemini..." : "Transcribing meeting with Google Gemini...");
     const langHint = $("meetingLangSelect").value || "AUTO";
     const langLine = langHint === "ARABIC"
@@ -520,9 +644,7 @@
       } else {
         rec.transcript = rawText;
       }
-      markDirty(n);
-      renderRecordings();
-      renderChecklist();
+      markDirty(n); renderRecordings(); renderChecklist();
       toast(ar ? "تم التفريغ بنجاح عبر Gemini ✓" : "Transcribed with Gemini ✓");
     } catch (e) {
       toast((ar ? "خطأ Gemini: " : "Gemini error: ") + e.message);
@@ -541,8 +663,7 @@
     box.innerHTML = list.map((rec) => {
       const mm = String(Math.floor((rec.durationMs || 0) / 60000)).padStart(2, "0");
       const ss = String(Math.floor(((rec.durationMs || 0) % 60000) / 1000)).padStart(2, "0");
-      const hasBlob = !!sessionAudioBlobs[rec.id];
-      const audioUrl = hasBlob ? URL.createObjectURL(sessionAudioBlobs[rec.id]) : null;
+      const audioUrl = sessionAudioBlobs[rec.id] ? URL.createObjectURL(sessionAudioBlobs[rec.id]) : null;
       return `
         <div class="card" style="display:flex;flex-direction:column;gap:8px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -570,23 +691,18 @@
       const rec = n.audioAttachments.find((x) => x.id === b.dataset.ins);
       const block = (rec.summary ? `## ${rec.title} — Summary\n${rec.summary}\n\n` : "") + `## ${rec.title}\n${rec.transcript}`;
       n.bodyText = n.bodyText ? n.bodyText + "\n\n" + block : block;
-      markDirty(n);
-      switchTab("page");
-      renderEditor();
+      markDirty(n); switchTab("page"); renderEditor();
     });
   };
 
-  // --- Google Drive Sync (EXACT same folder & JSON format as Android QalamNotes!) ---
+  // --- Google Drive Sync (EXACT same folder & JSON schema as Android!) ---
   const connectDrive = () => {
     const clientId = (prefs.driveClientId || "").trim();
     if (!clientId) {
       toast(prefs.lang === "ar" ? "أدخل Google Web OAuth Client ID أولاً" : "Enter a Google Web OAuth Client ID first");
       return;
     }
-    if (!window.google?.accounts?.oauth2) {
-      toast("Google Identity Services not loaded yet");
-      return;
-    }
+    if (!window.google?.accounts?.oauth2) { toast("Google Identity Services not loaded yet"); return; }
     const tokenClient = google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: "https://www.googleapis.com/auth/drive.file email",
@@ -594,9 +710,7 @@
         if (resp.access_token) {
           driveAccessToken = resp.access_token;
           prefs.driveEmail = "Google Drive ✓";
-          savePrefs();
-          applyThemeAndLang();
-          await syncWithDrive();
+          savePrefs(); applyThemeAndLang(); await syncWithDrive();
         }
       }
     });
@@ -616,8 +730,7 @@
     const list = await (await driveReq(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`)).json();
     if (list.files?.length) return list.files[0].id;
     const created = await (await driveReq("https://www.googleapis.com/drive/v3/files", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: SYNC_FOLDER_NAME, mimeType: "application/vnd.google-apps.folder" })
     })).json();
     return created.id;
@@ -631,12 +744,11 @@
     const url = existingId
       ? `https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=multipart&fields=id`
       : "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id";
-    const res = await (await driveReq(url, {
+    return (await (await driveReq(url, {
       method: existingId ? "PATCH" : "POST",
       headers: { "Content-Type": `multipart/related; boundary=${boundary}` },
       body
-    })).json();
-    return res.id;
+    })).json()).id;
   };
 
   const syncWithDrive = async () => {
@@ -649,21 +761,17 @@
       const remote = (await (await driveReq(`https://www.googleapis.com/drive/v3/files?q=${q}&pageSize=500&fields=files(id,name,modifiedTime)`)).json()).files || [];
       const byName = Object.fromEntries(remote.map((f) => [f.name, f]));
 
-      // Pull folders
       if (byName[FOLDERS_FILE]) {
         const rf = await (await driveReq(`https://www.googleapis.com/drive/v3/files/${byName[FOLDERS_FILE].id}?alt=media`)).json();
         if (Array.isArray(rf)) {
           rf.forEach((f) => {
             const local = state.folders.find((x) => x.id === f.id);
-            if (!local || f.updatedAt >= local.updatedAt) {
-              state.folders = state.folders.filter((x) => x.id !== f.id).concat(f);
-            }
+            if (!local || f.updatedAt >= local.updatedAt) state.folders = state.folders.filter((x) => x.id !== f.id).concat(f);
           });
         }
       }
       await uploadJsonMultipart(folderId, FOLDERS_FILE, state.folders, byName[FOLDERS_FILE]?.id);
 
-      // Pull remote notes
       let pulled = 0, pushed = 0;
       for (const fm of remote.filter((f) => f.name.startsWith("note_") && f.name.endsWith(".json"))) {
         const bundle = await (await driveReq(`https://www.googleapis.com/drive/v3/files/${fm.id}?alt=media`)).json();
@@ -673,21 +781,14 @@
           pulled++;
         }
       }
-
-      // Push dirty local notes
       for (const n of state.notes.filter((x) => x.isDirty)) {
         const fileName = `note_${n.id}.json`;
         const id = await uploadJsonMultipart(folderId, fileName, n, n.driveFileId || byName[fileName]?.id);
-        n.driveFileId = id;
-        n.isDirty = false;
-        pushed++;
+        n.driveFileId = id; n.isDirty = false; pushed++;
       }
-      saveState();
-      renderAll();
+      saveState(); renderAll();
       toast(`Synced OK • ↑${pushed} ↓${pulled}`);
-    } catch (e) {
-      toast("Sync error: " + e.message);
-    }
+    } catch (e) { toast("Sync error: " + e.message); }
   };
 
   const switchTab = (tab) => {
@@ -696,7 +797,7 @@
     $("viewPage").style.display = tab === "page" ? "flex" : "none";
     $("viewChecklist").style.display = tab === "checklist" ? "flex" : "none";
     $("viewMeetings").style.display = tab === "meetings" ? "flex" : "none";
-    if (tab === "page") setTimeout(resizeAndDrawCanvas, 30);
+    if (tab === "page") setTimeout(redrawAllCanvases, 30);
   };
 
   const openSettings = () => {
@@ -707,15 +808,9 @@
   };
 
   const escapeHtml = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const renderAll = () => { applyThemeAndLang(); renderSidebar(); renderNotesList(); renderEditor(); };
 
-  const renderAll = () => {
-    applyThemeAndLang();
-    renderSidebar();
-    renderNotesList();
-    renderEditor();
-  };
-
-  // --- Event wiring ---
+  // --- Wire UI events ---
   $("newNoteBtn").onclick = () => {
     const n = {
       id: uid(), title: "", bodyText: "", checklist: [],
@@ -726,56 +821,47 @@
       createdAt: nowMs(), updatedAt: nowMs(), syncVersion: 1, deviceId: prefs.deviceId,
       isDirty: true, driveFileId: null
     };
-    state.notes.unshift(n);
-    activeNoteId = n.id;
-    saveState();
-    switchTab("page");
-    renderAll();
+    state.notes.unshift(n); activeNoteId = n.id; autoAppendGuardCount = 0;
+    saveState(); switchTab("page"); renderAll();
   };
-
+  $("addPageTopBtn").onclick = () => appendNewPage(true);
   $("searchInput").oninput = renderNotesList;
   $("noteTitle").oninput = (e) => { const n = activeNote(); if (n) { n.title = e.target.value; markDirty(n); renderNotesList(); } };
-  $("noteBody").oninput = (e) => { const n = activeNote(); if (n) { n.bodyText = e.target.value; markDirty(n); resizeAndDrawCanvas(); } };
   $("templateSelect").onchange = (e) => { const n = activeNote(); if (n) { n.pageTemplate = e.target.value; markDirty(n); renderEditor(); } };
   $("paperColorPicker").oninput = (e) => { const n = activeNote(); if (n) { n.paperColorHex = e.target.value; markDirty(n); renderEditor(); } };
   $("pinBtn").onclick = () => { const n = activeNote(); if (n) { n.isPinned = !n.isPinned; markDirty(n); renderAll(); } };
   $("favBtn").onclick = () => { const n = activeNote(); if (n) { n.isFavorite = !n.isFavorite; markDirty(n); renderAll(); } };
   $("trashBtn").onclick = () => {
     const n = activeNote(); if (!n) return;
-    n.isDeleted = !n.isDeleted; markDirty(n);
-    activeNoteId = filteredNotes()[0]?.id || null;
-    renderAll();
+    n.isDeleted = !n.isDeleted; markDirty(n); activeNoteId = filteredNotes()[0]?.id || null; renderAll();
   };
   $("syncBtn").onclick = syncWithDrive;
 
   document.querySelectorAll(".tab-btn").forEach((b) => b.onclick = () => switchTab(b.dataset.tab));
   $("modeTextBtn").onclick = () => {
     inputMode = "TEXT";
-    $("modeTextBtn").classList.add("active");
-    $("modePenBtn").classList.remove("active");
+    $("modeTextBtn").classList.add("active"); $("modePenBtn").classList.remove("active");
     $("penToolsRow").style.display = "none";
-    $("inkCanvas").className = "ink-canvas pass-through";
+    redrawAllCanvases();
   };
   $("modePenBtn").onclick = () => {
     inputMode = "PEN";
-    $("modePenBtn").classList.add("active");
-    $("modeTextBtn").classList.remove("active");
+    $("modePenBtn").classList.add("active"); $("modeTextBtn").classList.remove("active");
     $("penToolsRow").style.display = "flex";
-    $("inkCanvas").className = "ink-canvas drawing";
+    redrawAllCanvases();
   };
   $("penToolSelect").onchange = (e) => activePenTool = e.target.value;
   $("penWidth").oninput = (e) => activePenWidth = Number(e.target.value);
   $("undoStrokeBtn").onclick = () => {
     const n = activeNote(); if (!n || !strokeUndoStack.length) return;
     n.strokes = JSON.parse(strokeUndoStack.pop());
-    markDirty(n); resizeAndDrawCanvas();
+    markDirty(n); redrawAllCanvases();
   };
   $("clearStrokesBtn").onclick = () => {
     const n = activeNote(); if (!n) return;
     strokeUndoStack.push(JSON.stringify(n.strokes || []));
-    n.strokes = []; markDirty(n); resizeAndDrawCanvas();
+    n.strokes = []; markDirty(n); redrawAllCanvases();
   };
-
   $("swatchRow").innerHTML = INK_COLORS.map((c, i) => `<div class="swatch ${i === 0 ? "active" : ""}" style="background:${c};" data-c="${c}"></div>`).join("");
   $("swatchRow").querySelectorAll(".swatch").forEach((el) => el.onclick = () => {
     activeInkColor = el.dataset.c;
@@ -788,8 +874,7 @@
     if (!n || !val) return;
     n.checklist = n.checklist || [];
     n.checklist.push({ id: uid(), text: val, isChecked: false, indentLevel: 0 });
-    $("newTaskInput").value = "";
-    markDirty(n); renderChecklist(); renderNotesList();
+    $("newTaskInput").value = ""; markDirty(n); renderChecklist(); renderNotesList();
   };
   $("newTaskInput").onkeydown = (e) => { if (e.key === "Enter") $("addTaskBtn").click(); };
 
@@ -809,28 +894,19 @@
   $("driveConnectBtn").onclick = connectDrive;
   $("driveSyncNowBtn").onclick = syncWithDrive;
 
-  // Compatible JSON Backup Export / Import (matches Android BackupManifest!)
   $("exportJsonBtn").onclick = () => {
     const manifest = { version: 1, exportedAt: nowMs(), deviceId: prefs.deviceId, folders: state.folders, notes: state.notes };
     const blob = new Blob([JSON.stringify(manifest, null, 2)], { type: "application/json" });
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `QalamNotes_Backup_${Date.now()}.json`;
-    a.click();
+    a.href = URL.createObjectURL(blob); a.download = `QalamNotes_Backup_${Date.now()}.json`; a.click();
   };
   $("importJsonInput").onchange = async (e) => {
     const f = e.target.files?.[0]; if (!f) return;
     try {
       const m = JSON.parse(await f.text());
-      if (Array.isArray(m.folders)) {
-        m.folders.forEach((rf) => {
-          state.folders = state.folders.filter((x) => x.id !== rf.id).concat(rf);
-        });
-      }
+      if (Array.isArray(m.folders)) m.folders.forEach((rf) => { state.folders = state.folders.filter((x) => x.id !== rf.id).concat(rf); });
       if (Array.isArray(m.notes)) {
-        m.notes.forEach((rn) => {
-          state.notes = state.notes.filter((x) => x.id !== rn.id).concat(rn);
-        });
+        m.notes.forEach((rn) => { state.notes = state.notes.filter((x) => x.id !== rn.id).concat(rn); });
         activeNoteId = state.notes[0]?.id || activeNoteId;
       }
       saveState(); renderAll();
@@ -838,9 +914,9 @@
     } catch (err) { toast("Import error: " + err.message); }
   };
 
-  window.addEventListener("resize", () => { if (activeTab === "page") resizeAndDrawCanvas(); });
+  window.addEventListener("resize", () => { if (activeTab === "page") redrawAllCanvases(); });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
 
-  initInkCanvas();
+  initScrollAutoPagination();
   renderAll();
 })();
