@@ -518,14 +518,24 @@
       sheet.style.backgroundColor = bgHex;
       sheet.style.borderRadius = "2px";
 
+      const pdfBgUrl = (n.pdfPageImages && n.pdfPageImages[p]) || null;
+      if (pdfBgUrl) {
+        sheet.style.backgroundColor = "#FFFFFF";
+        sheet.style.backgroundImage = `url("${pdfBgUrl}")`;
+        sheet.style.backgroundSize = "contain";
+        sheet.style.backgroundRepeat = "no-repeat";
+        sheet.style.backgroundPosition = "center top";
+        sheet.classList.remove("paper-lined", "paper-grid", "paper-dotted");
+      }
+
       if (p === 0) {
         const ta = document.createElement("textarea");
         ta.className = "text-layer";
         ta.id = "noteBody";
         ta.readOnly = isReadingMode;
-        ta.placeholder = isReadingMode ? "" : (ar ? "اكتب هنا أو اضغط 〰 للكتابة بالقلم..." : "Type here or tap 〰 for Pen mode...");
+        ta.placeholder = isReadingMode || pdfBgUrl ? "" : (ar ? "اكتب هنا أو اضغط 〰 للكتابة بالقلم..." : "Type here or tap 〰 for Pen mode...");
         ta.value = n.bodyText || "";
-        ta.style.color = fmt.textColorHex || defaultInk;
+        ta.style.color = pdfBgUrl && !fmt.textColorHex ? "#0F172A" : (fmt.textColorHex || defaultInk);
         ta.style.backgroundColor = fmt.highlightHex || "transparent";
         ta.style.fontSize = `${fmt.fontSizeSp || 15}px`;
         ta.style.fontWeight = fmt.isBold ? "700" : "400";
@@ -548,6 +558,86 @@
         };
         sheet.appendChild(ta);
       }
+
+      // Free-floating draggable & resizable images on their page
+      (n.imageAttachments || []).filter((img) => (img.pageIndex || 0) === p).forEach((img) => {
+        const wrap = document.createElement("div");
+        wrap.className = "floating-img";
+        const x = img.posX ?? 30;
+        const y = img.posY ?? 140;
+        const w = img.widthDp ?? 220;
+        const h = img.heightDp ?? 170;
+        wrap.style.left = x + "px";
+        wrap.style.top = y + "px";
+        wrap.style.width = w + "px";
+        wrap.style.height = h + "px";
+        wrap.style.pointerEvents = (!isReadingMode && inputMode === "TEXT") ? "auto" : "none";
+
+        const el = document.createElement("img");
+        el.src = img.dataUrl || img.filePath;
+        wrap.appendChild(el);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "img-del-btn";
+        delBtn.textContent = "×";
+        delBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          n.imageAttachments = (n.imageAttachments || []).filter((x) => x.id !== img.id);
+          markDirty(n); renderStackedPages();
+        };
+        wrap.appendChild(delBtn);
+
+        const handle = document.createElement("div");
+        handle.className = "img-resize-handle";
+        wrap.appendChild(handle);
+
+        // Drag to move anywhere on page
+        wrap.addEventListener("pointerdown", (ev) => {
+          if (ev.target === handle || ev.target === delBtn || isReadingMode || inputMode !== "TEXT") return;
+          ev.preventDefault(); ev.stopPropagation();
+          wrap.classList.add("selected");
+          const sx = ev.clientX, sy = ev.clientY;
+          const ox = img.posX ?? 30, oy = img.posY ?? 140;
+          const scale = noteZoom || 1;
+          const move = (m) => {
+            img.posX = Math.max(0, ox + (m.clientX - sx) / scale);
+            img.posY = Math.max(0, oy + (m.clientY - sy) / scale);
+            wrap.style.left = img.posX + "px";
+            wrap.style.top = img.posY + "px";
+          };
+          const up = () => {
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", up);
+            markDirty(n);
+          };
+          window.addEventListener("pointermove", move);
+          window.addEventListener("pointerup", up);
+        });
+
+        // Corner handle to resize
+        handle.addEventListener("pointerdown", (ev) => {
+          ev.preventDefault(); ev.stopPropagation();
+          const sx = ev.clientX, sy = ev.clientY;
+          const ow = img.widthDp ?? 220, oh = img.heightDp ?? 170;
+          const scale = noteZoom || 1;
+          const move = (m) => {
+            img.widthDp = Math.max(64, Math.min(720, ow + (m.clientX - sx) / scale));
+            img.heightDp = Math.max(64, Math.min(720, oh + (m.clientY - sy) / scale));
+            wrap.style.width = img.widthDp + "px";
+            wrap.style.height = img.heightDp + "px";
+          };
+          const up = () => {
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", up);
+            markDirty(n);
+          };
+          window.addEventListener("pointermove", move);
+          window.addEventListener("pointerup", up);
+        });
+
+        sheet.appendChild(wrap);
+      });
 
       const canvas = document.createElement("canvas");
       canvas.className = `ink-canvas ${!isReadingMode && inputMode === "PEN" ? "drawing" : "pass-through"}`;
@@ -638,9 +728,11 @@
     };
     canvas.addEventListener("pointerdown", (e) => {
       if (isReadingMode) return;
-      if (inputMode !== "PEN" && e.pointerType !== "pen") return;
-      if (penLockedStylusOnly && e.pointerType !== "pen") return;
-      if (!e.isPrimary) { drawing = false; pts = []; return; }
+      const isPen = e.pointerType === "pen";
+      if (inputMode !== "PEN" && !isPen) return;
+      if (penLockedStylusOnly && !isPen) return;
+      // Only ignore secondary non-pen pointers (so resting palm + pen draws smoothly!)
+      if (!isPen && !e.isPrimary) { drawing = false; pts = []; return; }
       const n = activeNote();
       if (!n) return;
       drawing = true;
@@ -1524,6 +1616,61 @@
   });
   if ($("openMeetingsMenuBtn")) $("openMeetingsMenuBtn").onclick = () => { closePopovers(); switchTab("meetings"); };
   if ($("openChecklistMenuBtn")) $("openChecklistMenuBtn").onclick = () => { closePopovers(); switchTab("checklist"); };
+  if ($("insertImageInput")) $("insertImageInput").onchange = async (e) => {
+    closePopovers();
+    const f = e.target.files?.[0]; if (!f) return;
+    e.target.value = "";
+    const n = activeNote(); if (!n) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      n.imageAttachments = n.imageAttachments || [];
+      n.imageAttachments.push({
+        id: uid(), filePath: f.name, dataUrl: String(reader.result),
+        caption: f.name, pageIndex: 0, posX: 36, posY: 120, widthDp: 220, heightDp: 170
+      });
+      markDirty(n);
+      switchTab("page");
+      renderStackedPages();
+      toast(prefs.lang === "ar" ? "تم إدراج الصورة — اسحبها وحركها وكبّرها من الزاوية!" : "Image inserted — drag to move & corner to resize!");
+    };
+    reader.readAsDataURL(f);
+  };
+  if ($("insertPdfInput")) $("insertPdfInput").onchange = async (e) => {
+    closePopovers();
+    const f = e.target.files?.[0]; if (!f) return;
+    e.target.value = "";
+    const n = activeNote(); if (!n) return;
+    const ar = prefs.lang === "ar";
+    if (!window.pdfjsLib) {
+      toast(ar ? "مكتبة PDF لم تُحمّل بعد — تأكد من الاتصال بالإنترنت." : "PDF.js not loaded yet — check internet.");
+      return;
+    }
+    try {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      toast(ar ? "جارٍ إدراج صفحات PDF داخل نفس الملاحظة..." : "Inserting PDF pages into this note...");
+      const pdf = await window.pdfjsLib.getDocument({ data: await f.arrayBuffer() }).promise;
+      n.pdfPageImages = n.pdfPageImages || {};
+      const maxPages = Math.min(pdf.numPages, 40);
+      for (let i = 1; i <= maxPages; i++) {
+        const page = await pdf.getPage(i);
+        const vp = page.getViewport({ scale: 1.35 });
+        const cv = document.createElement("canvas");
+        cv.width = Math.round(vp.width);
+        cv.height = Math.round(vp.height);
+        await page.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
+        n.pdfPageImages[i - 1] = cv.toDataURL("image/jpeg", 0.82);
+      }
+      n.pageCount = Math.max(n.pageCount || 1, maxPages);
+      n.pdfPageCount = maxPages;
+      markDirty(n);
+      switchTab("page");
+      renderStackedPages();
+      updatePageIndicator();
+      toast(ar ? `تم إدراج ${maxPages} صفحة PDF — اكتب عليها وارفع لفوق لإضافة صفحات جديدة!` : `Inserted ${maxPages} PDF pages — pull up to add more!`);
+    } catch (err) {
+      toast("PDF error: " + err.message);
+    }
+  };
   if ($("readingModeBtn")) $("readingModeBtn").onclick = () => {
     isReadingMode = !isReadingMode;
     activeSubStrip = null;

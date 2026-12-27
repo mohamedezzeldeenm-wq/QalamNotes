@@ -182,7 +182,7 @@ fun HomeScreen(
                     pdfPath = pdfFile.absolutePath,
                     pdfPageCount = maxOf(1, pages)
                 )
-                openNoteSmart(note.id, "PDF")
+                openNoteSmart(note.id, "PAGE")
             }
         }
     }
@@ -297,7 +297,7 @@ fun HomeScreen(
             }
             return
         }
-        val startTab = if (!note.pdfPath.isNullOrBlank()) "PDF"
+        val startTab = if (!note.pdfPath.isNullOrBlank()) "PAGE"
         else if (note.strokeCount > 0 && note.bodyText.isBlank()) "DRAW"
         else if (note.checklistJson.length > 4 && note.bodyText.isBlank()) "CHECKLIST"
         else "TEXT"

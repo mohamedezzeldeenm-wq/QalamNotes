@@ -315,21 +315,23 @@ fun NoteEditorScreen(
         val allStrokes = app.repository.loadAllStrokesForNote(noteId)
         val grouped = allStrokes.groupBy { it.pageIndex }
         val maxStrokePage = (allStrokes.maxOfOrNull { it.pageIndex } ?: 0) + 1
-        pageCount = maxOf(loaded.pageCount, maxStrokePage, 1)
+        pageCount = maxOf(loaded.pageCount, loaded.pdfPageCount, maxStrokePage, 1)
         currentPage = 0
         strokesByPage = grouped
         pageStrokes = grouped[0].orEmpty()
         saveIndicator = if (loaded.isSharedLive) "● Live" else s.saved
     }
 
-    // Lazily cache PDF pages around the visible page for fast scrolling & low memory
+    // Lazily cache PDF pages around the visible page inside the SAME unified note
     LaunchedEffect(noteId, currentPage, note?.pdfPath) {
         pageStrokes = strokesByPage[currentPage].orEmpty()
         val path = note?.pdfPath
+        val pdfCount = note?.pdfPageCount ?: 0
         if (!path.isNullOrBlank()) {
             val file = File(path)
+            val totalPdf = if (pdfCount > 0) pdfCount else PdfEngine.getPdfPageCount(file)
             val updated = pdfBitmapsByPage.toMutableMap()
-            val window = (maxOf(0, currentPage - 1)..minOf(pageCount - 1, currentPage + 1))
+            val window = (maxOf(0, currentPage - 2)..minOf(totalPdf - 1, currentPage + 2))
             window.forEach { pIdx ->
                 if (!updated.containsKey(pIdx)) {
                     PdfEngine.renderPdfPage(file, pIdx, 1100)?.let { updated[pIdx] = it }
@@ -424,12 +426,16 @@ fun NoteEditorScreen(
 
                 val pages = maxOf(1, PdfEngine.getPdfPageCount(pdfFile))
                 val base = note ?: return@launch
-                val updated = base.copy(pdfPath = pdfFile.absolutePath, pdfPageCount = pages, pageCount = pages)
+                val newTotal = maxOf(pageCount, pages)
+                val updated = base.copy(pdfPath = pdfFile.absolutePath, pdfPageCount = pages, pageCount = newTotal)
                 app.repository.saveNote(updated)
                 note = updated
-                pageCount = pages
+                pageCount = newTotal
                 currentPage = 0
-                pdfBitmapsByPage = emptyMap()
+                val firstBmp = PdfEngine.renderPdfPage(pdfFile, 0, 1100)
+                pdfBitmapsByPage = if (firstBmp != null) mapOf(0 to firstBmp) else emptyMap()
+                pdfBitmap = firstBmp
+                activeTab = EditorTab.PAGE
                 Toast.makeText(context, s.pdfImported, Toast.LENGTH_SHORT).show()
             }
         }
@@ -895,10 +901,8 @@ fun NoteEditorScreen(
                         recordingElapsedMs = recordingElapsedMs,
                         onVisiblePageChanged = { visibleIdx -> currentPage = visibleIdx },
                         onAddPageAuto = {
-                            if (note?.pdfPath.isNullOrBlank()) {
-                                pageCount++
-                                persistCurrentState()
-                            }
+                            pageCount++
+                            persistCurrentState()
                         },
                         onOpenGemini = { showGeminiDialog = true },
                         onStartOrToggleMeetingRecord = {
@@ -935,6 +939,9 @@ fun NoteEditorScreen(
                         onBodyChange = { bodyText = it },
                         onFormatChange = { formatState = it },
                         onPickImage = { imagePicker.launch("image/*") },
+                        onUpdateImage = { updated ->
+                            images = images.map { if (it.id == updated.id) updated else it }
+                        },
                         onRemoveImage = { img -> images = images.filterNot { it.id == img.id } },
                         onOcrImage = { img ->
                             showOcrDialog = true

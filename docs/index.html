@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./styles.css" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" async defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" async defer></script>
 </head>
 <body>
   <div class="app-shell">
@@ -61,6 +62,14 @@
           <button class="icon-btn" id="insertMenuBtn" title="إدراج / Insert">＋</button>
           <div class="popover-menu" id="insertPopover">
             <button type="button" id="addPageTopBtn">📄 إضافة صفحة جديدة</button>
+            <label style="padding:9px 10px;border-radius:10px;cursor:pointer;font-size:13px;font-weight:500;display:block;">
+              🖼️ إدراج صورة (قابلة للتحريك والتكبير)
+              <input type="file" id="insertImageInput" accept="image/*" style="display:none;" />
+            </label>
+            <label style="padding:9px 10px;border-radius:10px;cursor:pointer;font-size:13px;font-weight:500;display:block;">
+              📕 إدراج PDF داخل نفس الملاحظة
+              <input type="file" id="insertPdfInput" accept="application/pdf" style="display:none;" />
+            </label>
             <button type="button" id="openMeetingsMenuBtn">🎙 تسجيل اجتماع / صوت</button>
             <button type="button" id="openChecklistMenuBtn">☑ قائمة مهام</button>
             <button type="button" id="geminiQuickBtn" style="color:#4285F4;font-weight:700;">✦ Google Gemini AI</button>

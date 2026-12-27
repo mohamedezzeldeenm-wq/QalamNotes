@@ -249,7 +249,14 @@ fun DrawingCanvasView(
                         awaitFirstDown(requireUnconsumed = false)
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            if (event.changes.count { it.pressed } >= 2) {
+                            val hasStylus = event.changes.any {
+                                it.pressed && (it.type == androidx.compose.ui.input.pointer.PointerType.Stylus ||
+                                    it.type == androidx.compose.ui.input.pointer.PointerType.Eraser)
+                            }
+                            val touchCount = event.changes.count {
+                                it.pressed && it.type == androidx.compose.ui.input.pointer.PointerType.Touch
+                            }
+                            if (!hasStylus && touchCount >= 2) {
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 if (zoomChange != 1f || panChange != Offset.Zero) {
@@ -272,8 +279,12 @@ fun DrawingCanvasView(
                         transformOrigin = TransformOrigin.Center
                     }
                     .pointerInteropFilter { event ->
-                        // Let 2-finger pinch-to-zoom pass cleanly without leaving stray dots
-                        if (event.pointerCount >= 2 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                        val stylusIdx = findStylusPointerIndex(event)
+                        val isStylus = stylusIdx >= 0
+
+                        // Only cancel for 2-finger pinch when NO stylus is actively touching!
+                        // (Otherwise resting your palm while writing with the pen cancels the pen stroke!)
+                        if (!isStylus && (event.pointerCount >= 2 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
                             if (activePoints.isNotEmpty()) {
                                 activePoints = emptyList()
                                 renderTick++
@@ -285,35 +296,39 @@ fun DrawingCanvasView(
                             return@pointerInteropFilter false
                         }
 
-                        val toolType = event.getToolType(0)
-                        val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS
-                        val isStylusEraser = toolType == MotionEvent.TOOL_TYPE_ERASER
-
-                        // Palm rejection: ignore finger input when stylus-only mode is enabled
-                        if (localStylusOnly && !isStylus && !isStylusEraser) {
+                        // Palm rejection: ignore finger-only input when stylus-only mode is enabled
+                        if (localStylusOnly && !isStylus) {
                             return@pointerInteropFilter false
                         }
 
-                        val x = event.x
-                        val y = event.y
+                        val pIdx = if (isStylus) stylusIdx else 0
+                        val toolType = event.getToolType(pIdx)
+                        val isStylusEraser = toolType == MotionEvent.TOOL_TYPE_ERASER
+                        val x = event.getX(pIdx)
+                        val y = event.getY(pIdx)
                         val pressure = if (isStylus) {
-                            event.pressure.coerceIn(0.15f, 1.35f)
+                            event.getPressure(pIdx).coerceIn(0.15f, 1.35f)
                         } else {
-                            // Subtle velocity/touch-size fallback for finger drawing
-                            (event.size * 2.2f).coerceIn(0.45f, 0.95f)
+                            (event.getSize(pIdx) * 2.2f).coerceIn(0.45f, 0.95f)
                         }
                         val pt = StrokePoint(
                             x = x,
                             y = y,
                             pressure = pressure,
-                            tilt = event.getAxisValue(MotionEvent.AXIS_TILT),
+                            tilt = event.getAxisValue(MotionEvent.AXIS_TILT, pIdx),
                             t = event.eventTime
                         )
 
                         val effectiveTool = if (isStylusEraser) PenTool.ERASER_STROKE else activeTool
+                        val actionMasked = event.actionMasked
+                        val isStart = actionMasked == MotionEvent.ACTION_DOWN ||
+                            (actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylus && event.actionIndex == pIdx)
+                        val isEnd = actionMasked == MotionEvent.ACTION_UP ||
+                            actionMasked == MotionEvent.ACTION_CANCEL ||
+                            (actionMasked == MotionEvent.ACTION_POINTER_UP && isStylus && event.actionIndex == pIdx)
 
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
+                        when {
+                            isStart -> {
                                 when (effectiveTool) {
                                     PenTool.ERASER_STROKE -> {
                                         val remaining = workingStrokes.filterNot {
@@ -329,7 +344,6 @@ fun DrawingCanvasView(
                                             workingStrokes.filter { it.id in selectedIds }
                                         )
                                         if (selectedBounds != null && selectedBounds.contains(x, y)) {
-                                            // Start dragging selected strokes
                                             lastDragPoint = pt
                                         } else {
                                             selectedIds = emptySet()
@@ -345,7 +359,7 @@ fun DrawingCanvasView(
                                 true
                             }
 
-                            MotionEvent.ACTION_MOVE -> {
+                            actionMasked == MotionEvent.ACTION_MOVE -> {
                                 when (effectiveTool) {
                                     PenTool.ERASER_STROKE -> {
                                         val remaining = workingStrokes.filterNot {
@@ -379,16 +393,15 @@ fun DrawingCanvasView(
                                     }
 
                                     else -> {
-                                        // Include historical stylus samples for ultra-smooth ink curves
                                         val newPts = ArrayList<StrokePoint>(activePoints.size + event.historySize + 1)
                                         newPts.addAll(activePoints)
                                         for (h in 0 until event.historySize) {
                                             newPts.add(
                                                 StrokePoint(
-                                                    x = event.getHistoricalX(h),
-                                                    y = event.getHistoricalY(h),
+                                                    x = event.getHistoricalX(pIdx, h),
+                                                    y = event.getHistoricalY(pIdx, h),
                                                     pressure = if (isStylus) {
-                                                        event.getHistoricalPressure(h).coerceIn(0.15f, 1.35f)
+                                                        event.getHistoricalPressure(pIdx, h).coerceIn(0.15f, 1.35f)
                                                     } else pressure,
                                                     t = event.getHistoricalEventTime(h)
                                                 )
@@ -402,7 +415,7 @@ fun DrawingCanvasView(
                                 true
                             }
 
-                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            isEnd -> {
                                 when (effectiveTool) {
                                     PenTool.LASSO -> {
                                         if (lastDragPoint != null) {
@@ -445,7 +458,7 @@ fun DrawingCanvasView(
                                 true
                             }
 
-                            else -> false
+                            else -> isStylus
                         }
                     }
             ) {
@@ -838,3 +851,24 @@ private fun ToolChip(
         }
     }
 }
+
+/**
+ * Finds the active stylus/eraser pointer index inside a MotionEvent.
+ * Critical for real palm rejection: when a user rests their palm on the screen while writing
+ * with an S Pen / active stylus, the palm is often pointer 0 and the stylus is pointer 1+.
+ */
+internal fun findStylusPointerIndex(event: MotionEvent): Int {
+    for (i in 0 until event.pointerCount) {
+        val tt = event.getToolType(i)
+        if (tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER) {
+            return i
+        }
+        if (tt != MotionEvent.TOOL_TYPE_FINGER &&
+            event.device?.supportsSource(android.view.InputDevice.SOURCE_STYLUS) == true
+        ) {
+            return i
+        }
+    }
+    return -1
+}
+

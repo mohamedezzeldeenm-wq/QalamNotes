@@ -146,7 +146,11 @@ data class ImageAttachment(
     val filePath: String,
     val caption: String = "",
     val pageIndex: Int = 0,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val posX: Float = 24f,
+    val posY: Float = 140f,
+    val widthDp: Float = 200f,
+    val heightDp: Float = 160f
 )
 
 @Serializable

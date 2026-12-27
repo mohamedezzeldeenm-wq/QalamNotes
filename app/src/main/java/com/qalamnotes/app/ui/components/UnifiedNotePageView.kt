@@ -16,6 +16,11 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -223,6 +228,7 @@ fun UnifiedNotePageView(
     onBodyChange: (String) -> Unit,
     onFormatChange: (TextFormatState) -> Unit,
     onPickImage: () -> Unit,
+    onUpdateImage: (ImageAttachment) -> Unit = {},
     onRemoveImage: (ImageAttachment) -> Unit,
     onOcrImage: (ImageAttachment) -> Unit,
     onQuickChecklist: () -> Unit,
@@ -495,7 +501,14 @@ fun UnifiedNotePageView(
                         awaitFirstDown(requireUnconsumed = false)
                         do {
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            if (event.changes.count { it.pressed } >= 2) {
+                            val hasStylus = event.changes.any {
+                                it.pressed && (it.type == PointerType.Stylus || it.type == PointerType.Eraser)
+                            }
+                            val touchCount = event.changes.count {
+                                it.pressed && it.type == PointerType.Touch
+                            }
+                            // Only pinch-to-zoom when NO stylus is actively touching (palm + pen = draw!)
+                            if (!hasStylus && touchCount >= 2) {
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 if (zoomChange != 1f || panChange != Offset.Zero) {
@@ -557,6 +570,7 @@ fun UnifiedNotePageView(
                         stylusOnly = localStylusOnly,
                         onBodyChange = { handleBodyEdited(it) },
                         onPickImage = onPickImage,
+                        onUpdateImage = onUpdateImage,
                         onRemoveImage = onRemoveImage,
                         onOcrImage = onOcrImage,
                         onFocusPage = { activeEditPage = pageIndex },
@@ -574,7 +588,7 @@ fun UnifiedNotePageView(
                             onPageStrokesChanged(pageIndex, updated)
                         },
                         onAutoAppendNextPage = {
-                            if (!isPdfAttached && !isReadingMode && pageIndex == pageCount - 1) {
+                            if (!isReadingMode && pageIndex == pageCount - 1) {
                                 triggerAddPageFromPull()
                             }
                         }
@@ -582,8 +596,8 @@ fun UnifiedNotePageView(
                 }
             }
 
-            // Pull-up-to-add-page elastic indicator revealed under the bottom edge of the old page
-            if (animatedPullPx > 8f && !isPdfAttached && !isReadingMode) {
+            // Pull-up-to-add-page elastic indicator (works on regular notes AND after PDF pages!)
+            if (animatedPullPx > 8f && !isReadingMode) {
                 Surface(
                     color = if (pullReady) MaterialTheme.colorScheme.primary
                     else Color.Black.copy(alpha = 0.78f),
@@ -1226,6 +1240,7 @@ private fun StackedPageSheet(
     stylusOnly: Boolean,
     onBodyChange: (String) -> Unit,
     onPickImage: () -> Unit,
+    onUpdateImage: (ImageAttachment) -> Unit = {},
     onRemoveImage: (ImageAttachment) -> Unit,
     onOcrImage: (ImageAttachment) -> Unit,
     onFocusPage: () -> Unit,
@@ -1335,8 +1350,8 @@ private fun StackedPageSheet(
             }
         }
 
-        // LAYER 2: Editable text + images on first page
-        if (isFirstPage && !isPdfAttached) {
+        // LAYER 2: Editable text on first page (works seamlessly on BOTH regular AND PDF notes!)
+        if (isFirstPage) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1353,7 +1368,7 @@ private fun StackedPageSheet(
                     enabled = !isReadingMode && inputMode == UnifiedInputMode.TEXT,
                     readOnly = isReadingMode,
                     textStyle = TextStyle(
-                        color = textInkColor,
+                        color = if (backgroundBitmap != null && formatState.textColorHex == null) Color(0xFF0F172A) else textInkColor,
                         background = textHighlightColor,
                         fontSize = effectiveFontSize,
                         lineHeight = (effectiveFontSize.value * formatState.lineHeightMultiplier).sp,
@@ -1367,78 +1382,159 @@ private fun StackedPageSheet(
                         .fillMaxWidth()
                         .weight(1f),
                     decorationBox = { inner ->
-                        if (bodyText.isEmpty() && workingStrokes.isEmpty() && !isReadingMode) {
+                        if (bodyText.isEmpty() && workingStrokes.isEmpty() && backgroundBitmap == null && !isReadingMode) {
                             Text(s.bodyHint, style = MaterialTheme.typography.bodyLarge, color = hintColor)
                         }
                         inner()
                     }
                 )
+            }
+        }
 
-                if (images.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Row(
+        // LAYER 2.5: Free-floating DRAGGABLE & RESIZABLE images on their page!
+        val pageImages = remember(images, pageIndex) { images.filter { it.pageIndex == pageIndex } }
+        var selectedImageId by remember(pageIndex) { mutableStateOf<String?>(null) }
+        val densityPx = androidx.compose.ui.platform.LocalDensity.current.density
+        pageImages.forEach { img ->
+            val isSelected = selectedImageId == img.id && !isReadingMode && inputMode == UnifiedInputMode.TEXT
+            var dragX by remember(img.id, img.posX) { mutableFloatStateOf(img.posX) }
+            var dragY by remember(img.id, img.posY) { mutableFloatStateOf(img.posY) }
+            var imgW by remember(img.id, img.widthDp) { mutableFloatStateOf(img.widthDp) }
+            var imgH by remember(img.id, img.heightDp) { mutableFloatStateOf(img.heightDp) }
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(dragX.roundToInt(), dragY.roundToInt()) }
+                    .size(width = imgW.dp, height = imgH.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .border(
+                            width = if (isSelected) 2.dp else 0.8.dp,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.35f),
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .then(
+                            if (!isReadingMode && inputMode == UnifiedInputMode.TEXT) {
+                                Modifier
+                                    .clickable { selectedImageId = if (selectedImageId == img.id) null else img.id }
+                                    .pointerInput(img.id) {
+                                        detectDragGestures(
+                                            onDragStart = { selectedImageId = img.id },
+                                            onDragEnd = {
+                                                onUpdateImage(img.copy(posX = dragX, posY = dragY, widthDp = imgW, heightDp = imgH))
+                                            }
+                                        ) { change, dragAmount ->
+                                            change.consume()
+                                            dragX = (dragX + dragAmount.x).coerceAtLeast(0f)
+                                            dragY = (dragY + dragAmount.y).coerceAtLeast(0f)
+                                        }
+                                    }
+                            } else Modifier
+                        )
+                ) {
+                    AsyncImage(
+                        model = File(img.filePath),
+                        contentDescription = img.caption,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                if (isSelected) {
+                    // Mini action pill above top edge: OCR & Delete & Done
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .align(Alignment.TopStart)
+                            .offset(y = (-34).dp)
                     ) {
-                        images.forEach { img ->
-                            Box(
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                "OCR",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
                                 modifier = Modifier
-                                    .size(130.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                            ) {
-                                AsyncImage(
-                                    model = File(img.filePath),
-                                    contentDescription = img.caption,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                if (!isReadingMode && inputMode == UnifiedInputMode.TEXT) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                            .size(22.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.65f))
-                                            .clickable { onRemoveImage(img) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Rounded.Close, s.delete, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    .clickable { onOcrImage(img) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            Icon(
+                                Icons.Rounded.Delete,
+                                contentDescription = s.delete,
+                                tint = DangerRed,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clickable {
+                                        selectedImageId = null
+                                        onRemoveImage(img)
                                     }
-                                    Surface(
-                                        onClick = { onOcrImage(img) },
-                                        color = Color.Black.copy(alpha = 0.68f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(4.dp)
-                                    ) {
-                                        Text(
-                                            "OCR",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
+                                    .padding(2.dp)
+                            )
+                            Icon(
+                                Icons.Rounded.Check,
+                                contentDescription = s.done,
+                                tint = Color.White,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clickable { selectedImageId = null }
+                                    .padding(2.dp)
+                            )
                         }
+                    }
+
+                    // Bottom-end corner RESIZE drag handle (drag diagonally to grow/shrink!)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 8.dp, y = 8.dp)
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .border(2.dp, Color.White, CircleShape)
+                            .pointerInput(img.id) {
+                                detectDragGestures(
+                                    onDragEnd = {
+                                        onUpdateImage(img.copy(posX = dragX, posY = dragY, widthDp = imgW, heightDp = imgH))
+                                    }
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    imgW = (imgW + dragAmount.x / densityPx).coerceIn(64f, 460f)
+                                    imgH = (imgH + dragAmount.y / densityPx).coerceIn(64f, 520f)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.ZoomIn,
+                            contentDescription = "Resize",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
                     }
                 }
             }
         }
 
-        // LAYER 3: Transparent cached ink canvas (per-page)
+        // LAYER 3: Transparent cached ink canvas (per-page, real palm-rejection stylus tracking!)
         androidx.compose.foundation.Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInteropFilter { event ->
                     if (isReadingMode) return@pointerInteropFilter false
 
-                    if (event.pointerCount >= 2 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    val stylusIdx = findStylusPointerIndex(event)
+                    val isStylus = stylusIdx >= 0
+
+                    // Only cancel for 2-finger pinch when NO stylus is actively touching!
+                    // (So resting your palm while writing with the pen works flawlessly!)
+                    if (!isStylus && (event.pointerCount >= 2 || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN)) {
                         if (activePoints.isNotEmpty()) {
                             activePoints = emptyList()
                             renderTick++
@@ -1450,26 +1546,32 @@ private fun StackedPageSheet(
                         return@pointerInteropFilter false
                     }
 
-                    val toolType = event.getToolType(0)
-                    val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS
+                    if (inputMode == UnifiedInputMode.TEXT && !isStylus) {
+                        return@pointerInteropFilter false
+                    }
+                    if (inputMode == UnifiedInputMode.PEN && stylusOnly && !isStylus) {
+                        return@pointerInteropFilter false
+                    }
+
+                    val pIdx = if (isStylus) stylusIdx else 0
+                    val toolType = event.getToolType(pIdx)
                     val isStylusEraser = toolType == MotionEvent.TOOL_TYPE_ERASER
-
-                    if (inputMode == UnifiedInputMode.TEXT && !isStylus && !isStylusEraser) {
-                        return@pointerInteropFilter false
-                    }
-                    if (inputMode == UnifiedInputMode.PEN && stylusOnly && !isStylus && !isStylusEraser) {
-                        return@pointerInteropFilter false
-                    }
-
-                    val x = event.x
-                    val y = event.y
-                    val pressure = if (isStylus) event.pressure.coerceIn(0.15f, 1.35f)
-                    else (event.size * 2.2f).coerceIn(0.45f, 0.95f)
-                    val pt = StrokePoint(x, y, pressure, event.getAxisValue(MotionEvent.AXIS_TILT), event.eventTime)
+                    val x = event.getX(pIdx)
+                    val y = event.getY(pIdx)
+                    val pressure = if (isStylus) event.getPressure(pIdx).coerceIn(0.15f, 1.35f)
+                    else (event.getSize(pIdx) * 2.2f).coerceIn(0.45f, 0.95f)
+                    val pt = StrokePoint(x, y, pressure, event.getAxisValue(MotionEvent.AXIS_TILT, pIdx), event.eventTime)
                     val effectiveTool = if (isStylusEraser) PenTool.ERASER_STROKE else activeTool
 
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
+                    val actionMasked = event.actionMasked
+                    val isStart = actionMasked == MotionEvent.ACTION_DOWN ||
+                        (actionMasked == MotionEvent.ACTION_POINTER_DOWN && isStylus && event.actionIndex == pIdx)
+                    val isEnd = actionMasked == MotionEvent.ACTION_UP ||
+                        actionMasked == MotionEvent.ACTION_CANCEL ||
+                        (actionMasked == MotionEvent.ACTION_POINTER_UP && isStylus && event.actionIndex == pIdx)
+
+                    when {
+                        isStart -> {
                             onFocusPage()
                             when (effectiveTool) {
                                 PenTool.ERASER_STROKE -> {
@@ -1496,7 +1598,7 @@ private fun StackedPageSheet(
                             renderTick++
                             true
                         }
-                        MotionEvent.ACTION_MOVE -> {
+                        actionMasked == MotionEvent.ACTION_MOVE -> {
                             when (effectiveTool) {
                                 PenTool.ERASER_STROKE -> {
                                     val remaining = workingStrokes.filterNot {
@@ -1532,9 +1634,9 @@ private fun StackedPageSheet(
                                     for (h in 0 until event.historySize) {
                                         newPts.add(
                                             StrokePoint(
-                                                x = event.getHistoricalX(h),
-                                                y = event.getHistoricalY(h),
-                                                pressure = if (isStylus) event.getHistoricalPressure(h).coerceIn(0.15f, 1.35f) else pressure,
+                                                x = event.getHistoricalX(pIdx, h),
+                                                y = event.getHistoricalY(pIdx, h),
+                                                pressure = if (isStylus) event.getHistoricalPressure(pIdx, h).coerceIn(0.15f, 1.35f) else pressure,
                                                 t = event.getHistoricalEventTime(h)
                                             )
                                         )
@@ -1546,7 +1648,7 @@ private fun StackedPageSheet(
                             renderTick++
                             true
                         }
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        isEnd -> {
                             when (effectiveTool) {
                                 PenTool.LASSO -> {
                                     if (lastDragPoint != null) {
@@ -1584,7 +1686,7 @@ private fun StackedPageSheet(
                                         activePoints = emptyList()
                                         cacheRev++
 
-                                        if (!isPdfAttached && isLastPage && maxStrokeY > (pageHeightDp.value * 2.1f).coerceAtLeast(1000f) * 0.85f) {
+                                        if (isLastPage && maxStrokeY > (pageHeightDp.value * 2.1f).coerceAtLeast(1000f) * 0.85f) {
                                             onAutoAppendNextPage()
                                         }
                                     }
@@ -1593,7 +1695,7 @@ private fun StackedPageSheet(
                             renderTick++
                             true
                         }
-                        else -> false
+                        else -> isStylus
                     }
                 }
         ) {
